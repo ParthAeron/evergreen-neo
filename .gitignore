@@ -4,7 +4,7 @@ Cargo.lock
 
 # Distribution & packaging
 dist/*
-!dist/EvergreenBrowserSetup.exe
+!dist/EvergreenNeoSetup.exe
 *.zip
 
 # Portable runtime data & temporary profiles
@@ -19,7 +19,7 @@ portable.lock
 *.pdb
 *.obj
 *.exe
-!dist/EvergreenBrowserSetup.exe
+!dist/EvergreenNeoSetup.exe
 *.dll
 *.res
 *.lib
@@ -37,3 +37,7 @@ Desktop.ini
 # Node / JS tooling artifacts
 node_modules/
 package-lock.json
+
+# Test & Docker artifacts
+.artifacts/
+target-docker/

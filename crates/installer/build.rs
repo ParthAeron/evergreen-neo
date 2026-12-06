@@ -41,4 +41,13 @@ fn find_windows_sdk_bin() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn main() {}
+fn main() {
+    let assets_dir = std::path::Path::new("assets");
+    if !assets_dir.exists() {
+        let _ = std::fs::create_dir_all(assets_dir);
+    }
+    let payload_path = assets_dir.join("evergreen-browser.exe");
+    if !payload_path.exists() {
+        let _ = std::fs::write(&payload_path, b"");
+    }
+}

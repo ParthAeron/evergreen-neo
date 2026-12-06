@@ -1,5 +1,5 @@
 # scripts/generate-high-dpi-icons.ps1
-# Generates a high-DPI Windows ICO file and raw RGBA buffers for Evergreen Browser.
+# Generates a high-DPI Windows ICO file and raw RGBA buffers for Evergreen Neo.
 param(
     [string]$SourcePng = "crates/app/ui/logo.png",
     [string]$TargetIco = "crates/app/ui/icon.ico",

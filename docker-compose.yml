@@ -1,0 +1,58 @@
+services:
+  rust-test:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rust
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - cargo-target:/home/dev/target
+      - xwin-cache:/home/dev/.cache/xwin
+    command: >
+      sh -ec "
+        cargo fmt --check &&
+        cargo clippy -p evergreen-core -- -D warnings &&
+        cargo test -p evergreen-core &&
+        cargo xwin clippy -p evergreen-core -p evergreen-engine-webview2 -p evergreen-browser -p evergreen-installer --target x86_64-pc-windows-msvc -- -D warnings
+      "
+
+  build-win:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rust
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - cargo-target:/home/dev/target
+      - xwin-cache:/home/dev/.cache/xwin
+    command: >
+      sh -ec "
+        cargo xwin build --release -p evergreen-browser --target x86_64-pc-windows-msvc &&
+        mkdir -p /workspace/.artifacts/bin /workspace/crates/installer/assets /workspace/dist &&
+        cp /home/dev/target/x86_64-pc-windows-msvc/release/evergreen-browser.exe /workspace/.artifacts/bin/evergreen-browser.exe &&
+        cp /home/dev/target/x86_64-pc-windows-msvc/release/evergreen-browser.exe /workspace/crates/installer/assets/evergreen-browser.exe &&
+        cargo xwin build --release -p evergreen-installer --target x86_64-pc-windows-msvc &&
+        cp /home/dev/target/x86_64-pc-windows-msvc/release/evergreen-installer.exe /workspace/.artifacts/bin/EvergreenNeoSetup.exe &&
+        cp /home/dev/target/x86_64-pc-windows-msvc/release/evergreen-installer.exe /workspace/dist/EvergreenNeoSetup.exe
+      "
+
+  ui-test:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.playwright
+    working_dir: /workspace
+    environment:
+      PLAYWRIGHT_OUT_DIR: /workspace/.artifacts/playwright
+    volumes:
+      - .:/workspace
+    command: node scripts/visual_e2e_playwright.js
+
+volumes:
+  cargo-registry:
+  cargo-git:
+  cargo-target:
+  xwin-cache:

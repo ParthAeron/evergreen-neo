@@ -1,0 +1,6 @@
+.git
+.artifacts
+target
+target-docker
+node_modules
+dist/*.exe

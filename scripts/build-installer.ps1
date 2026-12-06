@@ -1,10 +1,10 @@
 # scripts/build-installer.ps1
-# Compiles Evergreen Browser and builds the standalone EvergreenBrowserSetup.exe installer.
+# Compiles Evergreen Neo and builds the standalone EvergreenNeoSetup.exe installer.
 
 $ErrorActionPreference = "Stop"
 
 Write-Host "====================================================" -ForegroundColor Cyan
-Write-Host "   Building Evergreen Browser Release & Installer   " -ForegroundColor Cyan
+Write-Host "   Building Evergreen Neo Release & Installer       " -ForegroundColor Cyan
 Write-Host "====================================================" -ForegroundColor Cyan
 
 # 1. Generate High-DPI icon assets if missing or needed
@@ -50,7 +50,7 @@ if (-not (Test-Path $installerExe)) { throw "Compiled installer binary not found
 $distDir = "dist"
 if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir -Force | Out-Null }
 
-$finalSetup = "$distDir/EvergreenBrowserSetup.exe"
+$finalSetup = "$distDir/EvergreenNeoSetup.exe"
 $finalBrowser = "$distDir/evergreen-browser.exe"
 
 Copy-Item -Path $installerExe -Destination $finalSetup -Force
@@ -65,5 +65,5 @@ Write-Host "Installer Executable: $finalSetup"
 Write-Host "  -> Installer Size:  $([Math]::Round($setupSize / 1MB, 2)) MB ($setupSize bytes)"
 Write-Host "Standalone Binary:   $finalBrowser"
 Write-Host "  -> Standalone Size: $([Math]::Round($browserSize / 1MB, 2)) MB ($browserSize bytes)"
-Write-Host "`nUsers can now download and run EvergreenBrowserSetup.exe to install Evergreen Browser." -ForegroundColor Cyan
+Write-Host "`nUsers can now download and run EvergreenNeoSetup.exe to install Evergreen Neo." -ForegroundColor Cyan
 

@@ -1,0 +1,12 @@
+FROM mcr.microsoft.com/playwright:v1.50.0-noble
+
+RUN mkdir -p /opt/pw /workspace/.artifacts/playwright \
+    && npm --prefix /opt/pw install --no-save playwright@1.50.0 \
+    && chown -R pwuser:pwuser /opt/pw /workspace
+
+ENV NODE_PATH=/opt/pw/node_modules \
+    PLAYWRIGHT_OUT_DIR=/workspace/.artifacts/playwright \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
+USER pwuser
+WORKDIR /workspace

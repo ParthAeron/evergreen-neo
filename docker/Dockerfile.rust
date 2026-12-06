@@ -1,0 +1,25 @@
+FROM rust:1.92-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    clang \
+    lld \
+    llvm \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add rustfmt clippy \
+    && rustup target add x86_64-pc-windows-msvc \
+    && cargo install --locked cargo-xwin --version 0.18.4
+
+# Create non-root developer user and pre-own volume mount directories
+RUN groupadd --gid 1000 dev \
+    && useradd --uid 1000 --gid 1000 -m dev \
+    && mkdir -p /home/dev/target /home/dev/.cache/xwin /usr/local/cargo/registry /usr/local/cargo/git /workspace \
+    && chown -R dev:dev /home/dev /usr/local/cargo /workspace
+
+ENV XWIN_CACHE_DIR=/home/dev/.cache/xwin \
+    CARGO_TARGET_DIR=/home/dev/target
+
+USER dev
+WORKDIR /workspace

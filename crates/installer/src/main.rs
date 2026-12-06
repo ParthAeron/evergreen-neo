@@ -1,4 +1,4 @@
-//! Evergreen Browser Setup & Standalone Uninstaller.
+//! Evergreen Neo Setup & Standalone Uninstaller.
 //! Built with modern Fluent acrylic aesthetics, SVG icons, and WebView2 rendering.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -20,11 +20,12 @@ use wry::WebViewBuilder;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const APP_NAME: &str = "Evergreen Browser";
+const APP_NAME: &str = "Evergreen Neo";
 const APP_VERSION: &str = "0.4.0";
-const PUBLISHER: &str = "Evergreen Browser Contributors";
+const PUBLISHER: &str = "Evergreen Neo Contributors";
 const EXE_NAME: &str = "evergreen-browser.exe";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\EvergreenBrowser";
+const INSTALL_DIR_NAME: &str = "EvergreenNeo";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\EvergreenNeo";
 
 // Embedded assets
 const BROWSER_PAYLOAD: &[u8] = include_bytes!("../assets/evergreen-browser.exe");
@@ -35,15 +36,15 @@ fn get_install_directory() -> PathBuf {
     if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
         PathBuf::from(local_appdata)
             .join("Programs")
-            .join("EvergreenBrowser")
+            .join(INSTALL_DIR_NAME)
     } else if let Ok(userprofile) = std::env::var("USERPROFILE") {
         PathBuf::from(userprofile)
             .join("AppData")
             .join("Local")
             .join("Programs")
-            .join("EvergreenBrowser")
+            .join(INSTALL_DIR_NAME)
     } else {
-        PathBuf::from("EvergreenBrowser")
+        PathBuf::from(INSTALL_DIR_NAME)
     }
 }
 
@@ -186,9 +187,9 @@ impl ApplicationHandler<InstallerEvent> for InstallerApp {
 
         let attrs = WindowAttributes::default()
             .with_title(if self.is_uninstall {
-                "Uninstall Evergreen Browser"
+                "Uninstall Evergreen Neo"
             } else {
-                "Evergreen Browser Setup"
+                "Evergreen Neo Setup"
             })
             .with_inner_size(LogicalSize::new(580.0, 500.0))
             .with_resizable(false)
@@ -223,6 +224,44 @@ impl ApplicationHandler<InstallerEvent> for InstallerApp {
             window.set_outer_position(LogicalPosition::new(x as f64 / scale, y as f64 / scale));
         }
 
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::Foundation::{COLORREF, HWND};
+            use windows::Win32::Graphics::Gdi::{CreateSolidBrush, InvalidateRect};
+            use windows::Win32::UI::WindowsAndMessaging::{SetClassLongPtrW, GCLP_HBRBACKGROUND};
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+            #[link(name = "dwmapi")]
+            extern "system" {
+                fn DwmSetWindowAttribute(
+                    hwnd: isize,
+                    dwAttribute: u32,
+                    pvAttribute: *const std::ffi::c_void,
+                    cbAttribute: u32,
+                ) -> i32;
+            }
+
+            if let Ok(handle) = window.window_handle() {
+                if let RawWindowHandle::Win32(win32_handle) = handle.as_raw() {
+                    let hwnd = HWND(win32_handle.hwnd.get() as _);
+                    let dark_brush = unsafe { CreateSolidBrush(COLORREF(0x000A0808)) };
+                    let _ = unsafe {
+                        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, dark_brush.0 as isize)
+                    };
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+
+                    let dark_mode: i32 = 1;
+                    let _ = unsafe {
+                        DwmSetWindowAttribute(hwnd.0 as _, 20, &dark_mode as *const _ as _, 4)
+                    };
+                    let caption_color: u32 = 0x000A0808;
+                    let _ = unsafe {
+                        DwmSetWindowAttribute(hwnd.0 as _, 35, &caption_color as *const _ as _, 4)
+                    };
+                }
+            }
+        }
+
         let html = installer_ui::get_installer_html(LOGO_BASE64, self.is_uninstall);
 
         let proxy = self.proxy.clone();
@@ -230,7 +269,7 @@ impl ApplicationHandler<InstallerEvent> for InstallerApp {
         let is_uninstall_mode = self.is_uninstall;
 
         let webview_builder = WebViewBuilder::new()
-            .with_background_color((22, 22, 29, 255))
+            .with_background_color((8, 8, 10, 255))
             .with_html(html)
             .with_ipc_handler(move |req: wry::http::Request<String>| {
                 let msg = req.body();
@@ -348,7 +387,7 @@ fn run_installer_worker(desktop: bool, start_menu: bool, proxy: EventLoopProxy<I
     // 2. Binary extraction
     let _ = proxy.send_event(InstallerEvent::Progress {
         pct: 45,
-        text: "Extracting Evergreen Browser application binaries...".to_string(),
+        text: "Extracting Evergreen Neo application binaries...".to_string(),
     });
     let target_exe = install_dir.join(EXE_NAME);
     if let Err(e) = std::fs::write(&target_exe, BROWSER_PAYLOAD) {
@@ -424,9 +463,9 @@ fn run_uninstaller_worker(remove_data: bool, proxy: EventLoopProxy<InstallerEven
 
     // 3. Optionally remove user profile data
     if remove_data {
-        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
-            let user_data_dir = PathBuf::from(local_appdata).join("EvergreenBrowser");
-            let _ = std::fs::remove_dir_all(user_data_dir);
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let neo_data_dir = PathBuf::from(appdata).join("evergreen-neo");
+            let _ = std::fs::remove_dir_all(neo_data_dir);
         }
     }
 
@@ -476,8 +515,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             unsafe {
                 let _ = MessageBoxW(
                     None,
-                    w!("Evergreen Browser requires Microsoft Edge WebView2 Evergreen Runtime.\n\nPlease install it from: https://developer.microsoft.com/microsoft-edge/webview2/"),
-                    w!("Evergreen Browser Setup"),
+                    w!("Evergreen Neo requires Microsoft Edge WebView2 Evergreen Runtime.\n\nPlease install it from: https://developer.microsoft.com/microsoft-edge/webview2/"),
+                    w!("Evergreen Neo Setup"),
                     MB_OK | MB_ICONERROR,
                 );
             }
