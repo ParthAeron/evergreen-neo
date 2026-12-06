@@ -53,13 +53,19 @@
       flex-shrink: 0;
     }
 
+    ::selection {
+      background: rgba(163, 230, 53, 0.34);
+      color: var(--text-main);
+    }
+
     :focus-visible {
-      outline: 2px solid rgba(255, 255, 255, 0.35);
+      outline: 2px solid rgba(163, 230, 53, 0.55);
       outline-offset: 2px;
     }
 
     button:focus:not(:focus-visible),
-    input:focus:not(:focus-visible) {
+    input:focus:not(:focus-visible),
+    .spotlight-card:focus {
       outline: none;
     }
 
@@ -892,6 +898,7 @@
       role="dialog"
       aria-modal="true"
       aria-label="Evergreen Neo Command Bar"
+      tabindex="-1"
     >
       <div class="command-row">
         <div class="btn-group">
@@ -1271,10 +1278,22 @@
       selectedIndex = activeIdx >= 0 ? activeIdx : 0;
       renderTabList();
 
+      const card = document.getElementById('spotlightCard');
       const omnibox = document.getElementById('omnibox');
       requestAnimationFrame(() => {
-        omnibox.focus();
-        omnibox.select();
+        if (omnibox) {
+          omnibox.blur();
+          if (typeof omnibox.setSelectionRange === 'function') {
+            const end = omnibox.value ? omnibox.value.length : 0;
+            omnibox.setSelectionRange(end, end);
+          }
+        }
+        if (window.getSelection) {
+          window.getSelection().removeAllRanges();
+        }
+        if (card) {
+          card.focus({ preventScroll: true });
+        }
       });
     };
 

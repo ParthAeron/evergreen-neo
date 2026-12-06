@@ -32,6 +32,11 @@ pub const INSTALLER_TEMPLATE: &str = r#"<!DOCTYPE html>
       -webkit-user-select: none;
     }
 
+    ::selection {
+      background: rgba(163, 230, 53, 0.34);
+      color: var(--text-main);
+    }
+
     body {
       background: var(--bg-gradient);
       color: var(--text-main);

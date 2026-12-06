@@ -197,6 +197,18 @@ async function runVisualSuite() {
 
   const isOpenNow = await page.$eval('#spotlightBackdrop', el => el.classList.contains('open'));
   if (!isOpenNow) throw new Error('Spotlight overlay did not open on __openCommandBar()');
+  await page.waitForTimeout(40);
+  const omniboxFocusState = await page.evaluate(() => {
+    const el = document.getElementById('omnibox');
+    return {
+      activeId: document.activeElement ? document.activeElement.id : null,
+      selStart: el ? el.selectionStart : -1,
+      selEnd: el ? el.selectionEnd : -1,
+    };
+  });
+  if (omniboxFocusState.activeId === 'omnibox' || omniboxFocusState.selStart !== omniboxFocusState.selEnd) {
+    throw new Error(`Expected Spotlight open without auto-focusing or highlighting URL in #omnibox, got ${JSON.stringify(omniboxFocusState)}`);
+  }
   const dialogRole = await page.getAttribute('#spotlightCard', 'role');
   const ariaModal = await page.getAttribute('#spotlightCard', 'aria-modal');
   if (dialogRole !== 'dialog' || ariaModal !== 'true') {
@@ -493,6 +505,8 @@ async function runVisualSuite() {
   const homePlaceholder = await page.getAttribute('#homeSearch', 'placeholder');
   const logoAlt = await page.getAttribute('.brand-logo', 'alt');
   const hintPills = await page.$$('.neo-hint-row, .neo-pill');
+  const homeAutofocus = await page.getAttribute('#homeSearch', 'autofocus');
+  if (homeAutofocus !== null) throw new Error('Expected #homeSearch not to carry autofocus');
   if (!brandLogo) throw new Error('Missing .brand-logo on Home screen');
   if (!searchInput) throw new Error('Missing #homeSearch on Home screen');
   if (!sendBtn) throw new Error('Missing clickable #homeSendBtn on Home screen');
@@ -528,6 +542,9 @@ async function runVisualSuite() {
   }
   if (!scrollbarCss.includes('rgba(12, 12, 15, 0.88)')) {
     throw new Error('Expected sleek visible black scroller thumb in #__evergreen_neo_scrollbar');
+  }
+  if (!scrollbarCss.includes('::selection') || !scrollbarCss.includes('rgba(163, 230, 53, 0.34)')) {
+    throw new Error('Expected green default ::selection highlight rule in #__evergreen_neo_scrollbar');
   }
   console.log('  -> Verified: #__evergreen_neo_scrollbar (transparent track, visible black scroller, no arrows)');
 

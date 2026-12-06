@@ -103,6 +103,7 @@ const NAV_WATCHER_SCRIPT: &str = r#"
     const style = document.createElement('style');
     style.id = '__evergreen_neo_scrollbar';
     style.textContent = [
+      '::selection, *::selection { background: rgba(163, 230, 53, 0.34) !important; color: inherit !important; }',
       'html::-webkit-scrollbar, *::-webkit-scrollbar { width: 9px !important; height: 9px !important; background: transparent !important; }',
       'html::-webkit-scrollbar-track, *::-webkit-scrollbar-track, html::-webkit-scrollbar-corner, *::-webkit-scrollbar-corner { background: transparent !important; border: none !important; }',
       'html::-webkit-scrollbar-button, *::-webkit-scrollbar-button, html::-webkit-scrollbar-button:single-button, *::-webkit-scrollbar-button:single-button, html::-webkit-scrollbar-button:double-button, *::-webkit-scrollbar-button:double-button { display: none !important; width: 0 !important; height: 0 !important; background: transparent !important; }',

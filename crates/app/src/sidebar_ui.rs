@@ -37,6 +37,11 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       user-select: none;
     }
 
+    ::selection {
+      background: rgba(163, 230, 53, 0.34);
+      color: var(--text-main);
+    }
+
     body {
       background-color: var(--bg-panel);
       color: var(--text-main);
@@ -771,7 +776,7 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
         const pct = isDone ? 100 : (item.total_bytes > 0 ? Math.min(100, Math.round((item.received_bytes / item.total_bytes) * 100)) : 0);
         const mbReceived = (item.received_bytes / (1024 * 1024)).toFixed(1);
         const mbTotal = (item.total_bytes / (1024 * 1024)).toFixed(1);
-        const barColor = isDone ? 'var(--accent-green)' : 'var(--accent-blue)';
+        const barColor = 'var(--accent-green)';
         const statusHtml = isDone
           ? '<span style="color: var(--accent-green); font-weight: 500;">Done</span>'
           : (item.state === 'Interrupted' ? '<span style="color: var(--danger-color);">Interrupted</span>' : `<span>${pct}% · Downloading</span>`);

@@ -32,6 +32,11 @@ pub const HOME_TEMPLATE: &str = r#"<!DOCTYPE html>
       padding: 0;
     }
 
+    ::selection {
+      background: rgba(163, 230, 53, 0.34);
+      color: var(--text-main);
+    }
+
     body {
       background: var(--bg-gradient);
       color: var(--text-main);
@@ -233,7 +238,6 @@ pub const HOME_TEMPLATE: &str = r#"<!DOCTYPE html>
         id="homeSearch"
         placeholder="Search anything..."
         autocomplete="off"
-        autofocus
       />
       <button
         type="button"

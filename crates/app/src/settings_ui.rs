@@ -33,6 +33,11 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
       padding: 0;
     }
 
+    ::selection {
+      background: rgba(163, 230, 53, 0.34);
+      color: var(--text-main);
+    }
+
     body {
       background-color: var(--bg-surface);
       color: var(--text-main);
