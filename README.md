@@ -1,17 +1,17 @@
 <div align="center">
-  <img src="docs/assets/logo_full.png" width="280" alt="Evergreen Browser" />
-  <p><strong>Lightweight, high-performance Windows desktop browser shell powered by the OS-maintained WebView2 Runtime.</strong><br>
-  Direct Win32 HWND composition, ephemeral zero-residue browsing, and native Fluent dark setup wizard.</p>
+  <img src="docs/assets/logo_full.png" width="280" alt="Evergreen Neo" />
+  <p><strong>Chromeless, Spotlight-first Windows desktop browser evolved from <a href="https://github.com/ParthAeron/evergreen-browser">Evergreen Browser</a>.</strong><br>
+  Dedicated 26px top gesture navigation bar, top-aligned obsidian Spotlight command center, themed right-click context menu, Spotlight-matched sidebar, and sleek arrowless overlay scrollbars.</p>
 
   <p>
-    <a href="dist/EvergreenBrowserSetup.exe"><img src="https://img.shields.io/badge/Download_Setup-EvergreenBrowserSetup.exe-22c55e?style=for-the-badge&logo=windows" alt="Download Evergreen Browser Setup" /></a>
+    <a href="dist/EvergreenNeoSetup.exe"><img src="https://img.shields.io/badge/Download_Setup-EvergreenNeoSetup.exe-a3e635?style=for-the-badge&logo=windows&logoColor=08080a" alt="Download Evergreen Neo Setup" /></a>
   </p>
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-22c55e.svg" alt="Windows Platform" />
-    <img src="https://img.shields.io/badge/binary%20size-2.77%20MB-blue.svg" alt="Binary Size" />
-    <img src="https://img.shields.io/badge/shell%20RAM-3.8%20MB-blue.svg" alt="Host RAM" />
+    <img src="https://img.shields.io/badge/binary%20size-1.48%20MB-blue.svg" alt="Binary Size" />
+    <img src="https://img.shields.io/badge/shell%20RAM-3.84%20MB-blue.svg" alt="Host RAM" />
     <img src="https://img.shields.io/badge/telemetry-zero-success.svg" alt="Zero Telemetry" />
   </p>
 </div>
@@ -20,202 +20,172 @@
 
 ## Table of Contents
 
-- [Why Evergreen](#why-evergreen)
-- [Architecture Brief](#architecture-brief)
-- [Key Features](#key-features)
+- [What Evergreen Neo Adds](#what-evergreen-neo-adds)
+- [UI & UX Showcase](#ui--ux-showcase)
+- [Architecture & Window Layout](#architecture--window-layout)
 - [Performance Benchmarks](#performance-benchmarks)
-- [Base Interface & Customization](#base-interface--customization)
 - [Installation & Quickstart](#installation--quickstart)
-- [Documentation](#documentation)
+- [Building & Verifying](#building--verifying)
+- [Upstream Documentation & Attribution](#upstream-documentation--attribution)
 - [License](#license)
 
 ---
 
-## Why Evergreen
+## What Evergreen Neo Adds
 
-Monolithic desktop browsers (Google Chrome, Microsoft Edge, Brave, Arc) bundle a complete, standalone copy of Chromium (~150 MB to 250 MB compressed, expanding to 500 MB+ on disk). Each browser runs dedicated background updaters, telemetry collectors, and helper processes that allocate hundreds of megabytes of RAM before navigating to a web page.
+**Evergreen Neo** builds directly on the ultra-lightweight Rust + **Microsoft Edge WebView2 Evergreen Runtime** core from **[ParthAeron/evergreen-browser](https://github.com/ParthAeron/evergreen-browser)**, replacing traditional browser toolbars with a chromeless obsidian interface:
 
-Evergreen Browser uses the **Microsoft Edge WebView2 Evergreen Runtime** already built into and continuously patched by Windows 10 and 11, rather than shipping a separate browser engine. The application itself is a compact Rust shell compiled directly to native Win32 machine code, leaving engine patching and security maintenance to the underlying operating system.
+- **Dedicated `26px` Top Navigation Gesture Bar**: A crisp, opaque `#08080a` strip reserves the top `26px` above webpage content so the centered gesture pill never collides with site headers or suffers DirectComposition bleed on bright pages. Hovering (`160ms` confirm dwell) or clicking opens the Spotlight command center.
+- **Top-Aligned Spotlight Command Bar (`Ctrl+K`, `Ctrl+Tab`, `Ctrl+L`, `Alt+Space`)**:
+  - `"Search anything..."` omnibox with a clickable send button, subtle light-grey focus borders, left green active indicator on subtle neutral highlight, `N tabs` count on the left, and active search engine badge on the right.
+  - Instant live tab search, `ArrowUp`/`ArrowDown` & `Ctrl+Tab` navigation, audio/sleeping/crashed status badges, and right-click tab actions (`Open in New Window`, `Duplicate`, `Reload`, `Close Tab`).
+- **Themed Obsidian Right-Click Context Menu**: Intercepts `ICoreWebView2_11::ContextMenuRequested` across all webpages and internal views to replace the stock Edge menu with a matte obsidian menu supporting **Open Link in New Tab**, **Open Link in New Window**, **Copy Link Address**, image/media actions, text selection search & clipboard actions, navigation, Find in Page, Settings, and DevTools.
+- **Spotlight-Matched Sidebar Drawer & Pristine Start Page**: Unified dark obsidian surface palette (`#070709`–`#141418`), arrowless visible black overlay scrollbars across every site, and stacked Neo typography.
+- **Isolated Neo Profile & Fluent Dark Setup (`EvergreenNeoSetup.exe`)**:
+  - Stores profile state in `%APPDATA%\evergreen-neo` (zero lock collision if classic Evergreen Browser is installed or running).
+  - Neo-branded 4-step setup wizard and uninstaller targeting `%LOCALAPPDATA%\Programs\EvergreenNeo`.
 
 ---
 
-## Architecture Brief
+## UI & UX Showcase
 
-```text
-┌─────────────────────────────────────────────────────────────────────────────────────────┐
-│                           ARCHITECTURAL PARADIGM COMPARISON                             │
-├─────────────────────────────────────────────┬───────────────────────────────────────────┤
-│    Monolithic Browsers (Chrome, Brave, Arc) │         Evergreen Browser Architecture    │
-├─────────────────────────────────────────────┼───────────────────────────────────────────┤
-│ • Bundled Frozen Engine (~150MB - 250MB)    │ • Zero Engine Shipping (Uses OS Runtime)  │
-│ • Custom C++ / Swift / Electron UI Shell    │ • Static Rust Shell Host (2.77 MB MSVC)   │
-│ • Monolithic Browser Process (100MB+ RAM)   │ • Decoupled Host Process (3.84 MB RAM)    │
-│ • 400MB - 800MB Permanent Disk Footprint    │ • < 3 MB Permanent Disk Footprint         │
-│ • Background Telemetry & Sync Daemons       │ • Zero Telemetry, 100% Ephemeral by Def.  │
-│ • Multi-Process Compositor Tab Switching    │ • Native Win32 HWND Z-Order (0.199 ms)   │
-└─────────────────────────────────────────────┴───────────────────────────────────────────┘
-```
+### Start Page (`evergreen://newtab`)
+Minimalist dark start page featuring the stacked Evergreen Neo mark and a clean centered search bar with a clickable send action:
+![Evergreen Neo Start Page](docs/assets/screenshot_home.png)
 
-The application is structured into decoupled layers:
-- **`evergreen-core`**: In-memory tab state management, settings serialization, plugin registry, and typed IPC protocols.
-- **`evergreen-engine-webview2`**: Windows COM bindings, hardware composition, and memory suspension interfaces.
-- **`evergreen-browser`**: Native application entry point, `winit` event loop, Win32 window management, and chrome UI.
-- **`evergreen-installer`**: Fluent dark setup wizard and uninstaller.
+### Dedicated Top Navigation Gesture Bar
+Opaque `26px` strip cleanly separated from bright web pages; hover dwell (`160ms`) or click summons Spotlight:
+![Evergreen Neo Top Gesture Bar](docs/assets/screenshot_top_gesture.png)
 
-### Window Hierarchy
+### Top-Aligned Spotlight Command Bar & Vertical Tab Switcher
+Obsidian command overlay over a full-window dark scrim (`Ctrl+K`, `Ctrl+Tab`, `Ctrl+L`, `Alt+Space`):
+![Evergreen Neo Spotlight Command Bar](docs/assets/screenshot_spotlight.png)
 
-Each tab is hosted as an independent Win32 child `HWND` inside a shared top-level frame:
+### Obsidian Right-Click Context Menu
+Custom-themed right-click menu with **Open Link in New Tab**, **Open Link in New Window**, copy/edit actions, navigation, and DevTools:
+![Evergreen Neo Right-Click Context Menu](docs/assets/screenshot_context_menu.png)
+
+### Spotlight-Matched Sidebar Menu & Settings
+Unified sidebar actions drawer and privacy/engine settings with persistent site whitelisting:
+<p align="center">
+  <img src="docs/assets/screenshot_sidebar.png" width="28%" alt="Evergreen Neo Sidebar Menu" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/screenshot_settings.png" width="68%" alt="Evergreen Neo Settings" />
+</p>
+
+### Strict TLS Interstitial & Fluent Setup Wizard
+Untrusted certificate warnings and the Neo-branded setup/uninstaller wizard (`EvergreenNeoSetup.exe`):
+<p align="center">
+  <img src="docs/assets/screenshot_interstitial.png" width="54%" alt="Evergreen Neo Strict TLS Interstitial" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/screenshot_installer.png" width="42%" alt="Evergreen Neo Setup Wizard" />
+</p>
+
+---
+
+## Architecture & Window Layout
+
+Each tab renders inside an independent Win32 child `HWND` beneath the dedicated `26px` top gesture strip while browser overlays float cleanly above on demand:
 
 ```mermaid
 graph TD
     TopWin["Top-Level Native Window Frame (winit HWND, e.g. 1280x800)"]
-    
-    TopWin --> ChromeHWND["Chrome Navigation Strip Child HWND<br>Bounds: (0, 0, WindowWidth, 76px)<br>Fixed at top · Never suspended"]
-    TopWin --> ActiveTabHWND["Active Tab Content HWND<br>Bounds: (0, 76, ContentWidth, WindowHeight - 76)<br>Visible · Active DirectComposition GPU pipeline"]
-    TopWin --> InactiveTab1["Inactive Tab 1 HWND<br>ShowWindow(SW_HIDE)<br>Low Memory Target"]
-    TopWin --> InactiveTabN["Inactive Tab N HWND<br>ShowWindow(SW_HIDE)<br>TrySuspendAsync() after 5m"]
-    TopWin -.->|When Toggled| SidebarHWND["Sidebar Drawer HWND<br>Bounds: (WindowWidth - 320, 76, 320, WindowHeight - 76)"]
 
-    style TopWin fill:#1e3a5f,stroke:#4e8cff,stroke-width:2px,color:#fff
-    style ChromeHWND fill:#1b3830,stroke:#34d399,stroke-width:2px,color:#fff
-    style ActiveTabHWND fill:#22222e,stroke:#4e8cff,color:#fff
-    style InactiveTab1 fill:#16161d,stroke:#555,color:#aaa
-    style InactiveTabN fill:#16161d,stroke:#555,color:#aaa
-    style SidebarHWND fill:#2b2b3b,stroke:#8b949e,color:#fff
+    TopWin --> TriggerHWND["Top Navigation Gesture Strip HWND<br>Bounds: (0, 0, WindowWidth, 26)<br>Opaque #08080a · Hover dwell 160ms / Click -> Spotlight"]
+    TopWin --> ActiveTabHWND["Active Tab Content HWND<br>Bounds: (0, 26, ContentWidth, WindowHeight - 26)<br>DirectComposition GPU pipeline + Obsidian ContextMenuRequested"]
+    TopWin -.->|Ctrl+K / Ctrl+Tab / Gesture| OverlayHWND["Spotlight & Context Menu Overlay HWND<br>Bounds: (0, 0, WindowWidth, WindowHeight)"]
+    TopWin --> InactiveTab1["Inactive Tab HWNDs<br>ShowWindow(SW_HIDE) · TrySuspendAsync() after 5m"]
+    TopWin -.->|Menu / Security / Downloads| SidebarHWND["Sidebar Drawer HWND<br>Bounds: (WindowWidth - 320, 26, 320, WindowHeight - 26)"]
+
+    style TopWin fill:#08080a,stroke:#a3e635,stroke-width:2px,color:#f4f4f6
+    style TriggerHWND fill:#0b0b0e,stroke:#a3e635,stroke-width:1.5px,color:#f4f4f6
+    style ActiveTabHWND fill:#141418,stroke:#3f3f46,color:#f4f4f6
+    style OverlayHWND fill:#0e0e12,stroke:#a3e635,stroke-width:2px,color:#f4f4f6
+    style InactiveTab1 fill:#08080a,stroke:#27272a,color:#a1a1aa
+    style SidebarHWND fill:#0e0e12,stroke:#71717a,color:#f4f4f6
 ```
-
-Tab switching manipulates Win32 visibility flags directly (`ShowWindow(SW_SHOW)` / `ShowWindow(SW_HIDE)`), bypassing cross-process compositor recreation and keeping tab switching latency under 0.2 milliseconds.
-
----
-
-## Key Features
-
-- **Direct OS Runtime Engine**: Uses the Microsoft Edge WebView2 Evergreen Runtime pre-installed on Windows 10 and 11. Provides modern Chromium web standards compliance (DirectX/D3D11, WebGL, WebGPU, and 4K media codecs) without bundling engine binaries or requiring local security rebuilds.
-- **Ephemeral Session by Default**: Cookies, local storage, browsing history, and temporary network caches are kept strictly in volatile memory. Closing the window clears session traces without disk residue. Origins requiring persistent logins can be whitelisted in Settings.
-- **Native Win32 HWND Z-Order Tab Switching (0.199 ms)**: Each active and inactive tab is managed as an independent Win32 child `HWND`. Tab transitions manipulate native OS window visibility flags directly, avoiding compositor serialization overhead.
-- **Automatic Tab Suspension (`TrySuspendAsync`)**: Inactive background tabs automatically suspend after 5 minutes of idle time, freeing rasterization buffers and pausing JavaScript timers while retaining DOM state. Tabs actively playing audio remain awake.
-- **Modular Plugin Architecture**: Extensible through the Rust `BrowserPlugin` trait in `crates/core/src/plugins.rs`. Developers can inject toolbar buttons, register custom sidebar drawers, inject content scripts, and handle typed IPC messages without altering core tab lifecycle logic.
-- **Zero-Residue Portable Mode**: Placing `portable.ini` or a `data/` folder next to `evergreen-browser.exe` redirects all profile directories, cache partitions, and `settings.json` strictly into `./data/`, making zero writes to `%APPDATA%`, `%LOCALAPPDATA%`, or the Windows Registry.
-- **Process Integrity and Keystroke Priority**: Checks user process tokens on startup via `OpenProcessToken`. Running as Administrator displays a native security warning and terminates immediately to prevent sandbox bypass. Win32 controller hooks intercept critical shortcuts (`Ctrl+W`, `Ctrl+T`, `Ctrl+L`, `Ctrl+J`, `F12`) before webpage scripts can capture or suppress them.
-- **Fluent Dark Setup Wizard & Uninstaller**: Packaged into a self-contained WebView2 setup executable (`EvergreenBrowserSetup.exe`, 4.11 MB) featuring acrylic styling, Segoe UI Variable typography, licensing acceptance gating, desktop and Start menu shortcut generation, and a matching uninstallation wizard.
 
 ---
 
 ## Performance Benchmarks
 
-The benchmark matrix below was measured on Windows 11 x64 (MSVC release build, hardware acceleration active, clean profiles with zero extensions):
+Because Evergreen Neo shares the Rust + WebView2 core from Evergreen Browser, it retains the tiny binary/RAM footprint while running WebView2's OS-updated Chromium engine. Release binaries in this repo measure **1.48 MB** standalone and **2.28 MB** for the self-contained installer (`x86_64-pc-windows-msvc`, LTO enabled); runtime memory and latency metrics below reflect the Windows 11 x64 engine baseline documented in upstream [Evergreen Browser benchmarks](https://github.com/ParthAeron/evergreen-browser/blob/master/docs/benchmarks.md):
 
-| Metric / Dimension | Evergreen Browser | Google Chrome (v128) | Microsoft Edge (v128) | Brave Browser (v1.69) | Mozilla Firefox (v130) | Arc Browser (Windows) | Min Browser (Electron) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Setup Package Size** | **4.11 MB** | ~110 MB | ~140 MB | ~115 MB | ~65 MB | ~180 MB | ~85 MB |
-| **Installed Disk Footprint** | **2.77 MB** | ~520 MB | ~680 MB | ~560 MB | ~410 MB | ~740 MB | ~240 MB |
-| **Engine Delivery Model** | **OS-Shared Runtime** | Bundled Blink/V8 | Bundled Blink/V8 | Bundled Blink/V8 | Bundled Gecko/SM | Bundled Blink/V8 | Bundled Chromium |
-| **UI Shell Framework** | **Rust (`winit` + Win32)** | C++ (Aura) | C++ (WinUI) | C++ (Aura) | C++ / XUL | Swift / WinUI 3 | JS / Electron |
-| **Host Shell Private RAM** | **3.84 MB** | ~145 MB | ~160 MB | ~135 MB | ~110 MB | ~210 MB | ~95 MB |
-| **Single Active Tab RAM (Working Set)** | **~405.9 MB** (Combined) | ~480 MB | ~460 MB | ~450 MB | ~430 MB | ~580 MB | ~510 MB |
-| **Single Active Tab Private Bytes** | **~228.5 MB** (All Procs) | ~295 MB | ~280 MB | ~275 MB | ~260 MB | ~360 MB | ~320 MB |
-| **5 Concurrent Tabs RAM (Working Set)** | **~690 MB** | ~890 MB | ~820 MB | ~840 MB | ~780 MB | ~1,120 MB | ~980 MB |
-| **Suspended Tab Footprint** | **~2 – 5 MB** (TrySuspendAsync) | ~15 – 25 MB (Memory Saver) | ~8 – 15 MB (Sleeping Tabs) | ~18 – 30 MB (Memory Saver) | ~20 – 35 MB (Tab Unload) | ~25 – 40 MB (Auto-Archive) | None |
-| **Tab Switching Latency** | **0.199 ms** | ~18 – 35 ms | ~15 – 30 ms | ~18 – 35 ms | ~20 – 40 ms | ~30 – 60 ms | ~40 – 85 ms |
-| **Cold Start to First Paint (TTFP)** | **694 ms** | ~950 ms | ~880 ms | ~1,020 ms | ~1,150 ms | ~1,650 ms | ~1,400 ms |
-| **Idle Shell CPU Usage** | **0.0%** | 0.2 – 0.8% | 0.3 – 0.9% | 0.2 – 0.6% | 0.2 – 0.5% | 0.4 – 1.2% | 0.3 – 0.7% |
-| **Background Telemetry Workers** | **0** (None) | Google Update, Metrics | Edge Update, Bing, Rewards | Brave Ledger, Rewards | Mozilla Telemetry Ping | Arc Sync, Telemetry | None |
-| **Default Session Ephemerality** | **RAM-only (0 residue)** | Disk Database | Disk Database | Disk Database | Disk Database | Disk Database | Disk Database |
-
-*Detailed per-process memory breakdowns and reproduction steps are documented in [docs/benchmarks.md](docs/benchmarks.md).*
-
----
-
-## Base Interface & Customization
-
-The base interface provides a streamlined foundation with tab management, an omnibox search strip, session privacy indicators, and settings.
-
-### Default Start Page
-Clean start page with high-DPI transparent branding, search bar, and session privacy badges:
-![Evergreen Browser Start Page](docs/assets/screenshot_home.png)
-
-### Settings & Configuration
-Full-width settings interface with live WebView2 runtime version detection and privacy toggles:
-![Evergreen Browser Settings](docs/assets/screenshot_settings.png)
-
-### Customizing the Interface in Code
-
-Evergreen Browser is designed to be directly customized and extended:
-
-1. **Source Interface Modification**: The browser chrome strip, tabs, omnibox, and settings modal are standard web technologies located in `crates/app/ui/` (`index.html`, `newtab.html`, `settings.html`). You can adjust layouts, alter typography, and modify interface behaviors directly in HTML, CSS, and JavaScript.
-2. **Runtime Themes (`mods/theme.css`)**: You can restyle the browser chrome without recompiling. Create a `mods/` directory adjacent to `evergreen-browser.exe` and add a `theme.css` file. The browser automatically discovers and loads custom CSS rules at launch.
-3. **Rust Plugin System**: Implement the `BrowserPlugin` trait in `crates/core/src/plugins.rs` to register custom navigation toolbar buttons, sidebar drawers, content scripts, or custom typed IPC message handlers.
-
-For complete development examples, refer to the [Plugin Guide](docs/plugins.md) and [Developer Walkthrough](docs/walkthrough.md).
+| Metric / Dimension | Evergreen Neo | Google Chrome (v128) | Microsoft Edge (v128) | Brave Browser (v1.69) | Mozilla Firefox (v130) | Arc Browser (Windows) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Setup Package Size** | **2.28 MB** | ~110 MB | ~140 MB | ~115 MB | ~65 MB | ~180 MB |
+| **Standalone Binary Footprint** | **1.48 MB** | ~520 MB | ~680 MB | ~560 MB | ~410 MB | ~740 MB |
+| **Engine Delivery Model** | **OS-Shared WebView2** | Bundled Blink/V8 | Bundled Blink/V8 | Bundled Blink/V8 | Bundled Gecko/SM | Bundled Blink/V8 |
+| **Host Shell Private RAM (Baseline)** | **3.84 MB** | ~145 MB | ~160 MB | ~135 MB | ~110 MB | ~210 MB |
+| **Tab Switching Latency** | **0.199 ms** (HWND Z-order) | ~18–35 ms | ~15–30 ms | ~18–35 ms | ~20–40 ms | ~30–60 ms |
+| **Cold Start to First Paint** | **694 ms** | ~950 ms | ~880 ms | ~1,020 ms | ~1,150 ms | ~1,650 ms |
+| **Suspended Tab Footprint** | **~2–5 MB** (`TrySuspendAsync`) | ~15–25 MB | ~8–15 MB | ~18–30 MB | ~20–35 MB | ~25–40 MB |
+| **Background Telemetry Workers** | **0** | Google Update, Metrics | Edge Update, Bing | Brave Ledger, Rewards | Mozilla Telemetry | Arc Sync, Telemetry |
+| **Default Session Ephemerality** | **RAM-only (0 residue)** | Persistent DB | Persistent DB | Persistent DB | Persistent DB | Persistent DB |
 
 ---
 
 ## Installation & Quickstart
 
-### Method 1: Pre-Built Setup Installer (Recommended)
-Download and run **[`EvergreenBrowserSetup.exe`](dist/EvergreenBrowserSetup.exe)** (4.11 MB):
-- **Standard User Installation**: Deploys cleanly to `%LOCALAPPDATA%\Programs\EvergreenBrowser\` without requiring Administrator privileges.
-- **Guided Setup**: Verifies prerequisites, presents licensing terms, configures desktop and Start menu shortcuts, and extracts binaries with animated progress.
-- **Clean Windows Uninstallation**: Registers under Windows Settings (`Apps` > `Installed apps`) with automated uninstaller support and optional browsing data removal.
+### Pre-Built Installer (Recommended)
+Download and run **[`EvergreenNeoSetup.exe`](dist/EvergreenNeoSetup.exe)** (`2.28 MB`):
+- Installs cleanly per-user to `%LOCALAPPDATA%\Programs\EvergreenNeo\` (no Admin/UAC prompt).
+- Stores profile and cache under `%APPDATA%\evergreen-neo\`.
+- Registers cleanly in **Settings > Apps > Installed apps** with matching Neo uninstaller support (`uninstall.exe --uninstall`).
 
 > [!NOTE]
-> **Windows SmartScreen Notice**: Because Evergreen Browser is an open-source project without a paid corporate Extended Validation (EV) code signing certificate, Windows Defender SmartScreen may display an *"Unrecognized app"* prompt when opening downloaded executables. To proceed with installation, click **More info** and select **Run anyway** (or right-click the downloaded executable, open **Properties**, check **Unblock** at the bottom, and click **OK**).
+> **Windows SmartScreen Notice**: Unsigned open-source binaries may trigger a *"Windows protected your PC"* SmartScreen prompt. Click **More info** and **Run anyway** (or check **Unblock** in file **Properties**).
 
-### Method 2: Zero-Residue Portable Mode
-For running from external volumes or flash drives:
-1. Download standalone `evergreen-browser.exe` (2.77 MB).
-2. Place an empty `portable.ini` file or create a `data/` folder adjacent to `evergreen-browser.exe`.
-3. Launch `evergreen-browser.exe`. All profile data, cache, and settings remain isolated inside `./data/`.
+### Portable Mode & Shortcuts
+- **Portable Mode**: Place `portable.ini` or a `data/` directory beside `evergreen-browser.exe` (or pass `--portable`) for zero writes to `%APPDATA%`.
+- **Shortcuts**:
+  - `Ctrl+K` / `Ctrl+Tab` / `Ctrl+L` / `Alt+Space`: Open or cycle Spotlight command & tab switcher
+  - `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T`: New tab / Close tab / Reopen closed tab
+  - `Ctrl+N`: New window
+  - `Ctrl+F` / `Ctrl+J` / `Ctrl+R` / `F12`: Find in page / Downloads / Reload / DevTools
+  - `mods/theme.css`: Place custom CSS overrides in a `mods/` folder adjacent to the binary or data directory.
 
-### Method 3: Uninstallation
-To remove Evergreen Browser from your system:
-- Open Windows **Settings** > **Apps** > **Installed apps**, locate **Evergreen Browser**, and click **Uninstall**.
-- Or run the uninstaller directly:
-  ```powershell
-  & "$env:LOCALAPPDATA\Programs\EvergreenBrowser\uninstall.exe" --uninstall
-  ```
+---
 
-### Method 4: Building from Source
+## Building & Verifying
 
-#### Prerequisites
-- Windows 10 or 11 (64-bit).
-- Rust stable MSVC toolchain (`x86_64-pc-windows-msvc`).
-- Microsoft Edge WebView2 Evergreen Runtime (pre-installed on Windows 10/11).
-- Visual Studio C++ Build Tools (providing MSVC `link.exe` and `rc.exe`).
-
-#### Build Commands
+### Docker Cross-Build & Test Pipeline (Linux Host / Windows Container)
 ```powershell
-# Run debug browser shell
-cargo run -p evergreen-browser
+# Format, clippy, core unit & security tests (x86_64-pc-windows-msvc cross-check)
+docker compose run --rm rust-test
 
-# Run workspace unit, security, and integration tests
+# Playwright visual UI & E2E verification suite
+docker compose run --rm ui-test
+
+# Release Windows binaries (.artifacts/bin/evergreen-browser.exe + dist/EvergreenNeoSetup.exe)
+docker compose run --rm build-win
+```
+
+### Native Windows MSVC Toolchain
+```powershell
 cargo test --workspace
-
-# Run static analysis
 cargo clippy --workspace -- -D warnings
-
-# Build release binaries and standalone setup installer
 powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
-
-# Run Playwright visual regression suite
-node scripts\visual_e2e_playwright.js
 ```
 
 ---
 
-## Documentation
+## Upstream Documentation & Attribution
 
-- **[Architecture Specification](docs/architecture.md)**: Process hierarchy, multi-child HWND composition, and tab sleep lifecycle.
-- **[Performance Benchmarks](docs/benchmarks.md)**: Empirical measurements, per-process memory breakdowns, and verification steps.
-- **[Plugin Development](docs/plugins.md)**: `BrowserPlugin` trait specification, custom toolbar buttons, sidepanels, and content scripts.
-- **[Developer Walkthrough](docs/walkthrough.md)**: Interface theming (`mods/theme.css`), custom plugins, and portable packaging.
+**Evergreen Neo** is a chromeless UI/UX evolution forked from **[Evergreen Browser (`ParthAeron/evergreen-browser`)](https://github.com/ParthAeron/evergreen-browser)** by **ParthAeron** and contributors.
+
+To avoid maintaining duplicate engine documentation, in-depth technical references live in the upstream repository:
+- **[Architecture Specification](https://github.com/ParthAeron/evergreen-browser/blob/master/docs/architecture.md)** — process topology, HWND composition, tab sleep lifecycle, and security boundaries.
+- **[Performance Benchmarks](https://github.com/ParthAeron/evergreen-browser/blob/master/docs/benchmarks.md)** — full per-process memory breakdowns and measurement methodology.
+- **[Plugin Development Guide](https://github.com/ParthAeron/evergreen-browser/blob/master/docs/plugins.md)** — `BrowserPlugin` trait, custom sidebar panels, and content scripts.
+- **[Developer Walkthrough](https://github.com/ParthAeron/evergreen-browser/blob/master/docs/walkthrough.md)** — portable packaging and shell extension basics.
 
 ---
 
 ## License
 
-Evergreen Browser is free and open-source software dual-licensed under either:
+Dual-licensed under either:
 - **MIT License** ([LICENSE](LICENSE))
 - **Apache License, Version 2.0**
 
-*Web content rendering is provided by Microsoft WebView2. Microsoft and WebView2 are trademarks of the Microsoft group of companies.*
+*Web rendering is provided by Microsoft Edge WebView2. Microsoft and WebView2 are trademarks of the Microsoft group of companies.*
