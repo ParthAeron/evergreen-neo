@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Evergreen Browser — Main Application Entrypoint
+//! Evergreen Neo — Main Application Entrypoint
 
 mod accelerator;
 mod cert;
@@ -9,14 +9,18 @@ mod settings_ui;
 mod sidebar_ui;
 mod window;
 
-use chrome::{create_bounds, get_chrome_html, normalize_url, CHROME_HEIGHT};
+use chrome::{create_bounds, get_chrome_html, get_trigger_html, normalize_url, CHROME_HEIGHT};
 use evergreen_core::env::{detect_webview2_runtime, is_process_elevated};
 use evergreen_core::ipc::{HostToUiMessage, UiToHostMessage};
+use evergreen_core::neo::{
+    build_theme_injection_script, load_safe_theme_css, TopGestureConfig, TopGestureState,
+    TopGestureTracker,
+};
 use evergreen_core::tabs::{TabId, TabManager, TabState};
 use evergreen_core::updater::run_local_command;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -69,7 +73,7 @@ const NAV_WATCHER_SCRIPT: &str = r#"
     if (!previewTooltip) {
       previewTooltip = document.createElement('div');
       previewTooltip.id = '__evergreen_status_bubble';
-      previewTooltip.style.cssText = 'position:fixed;bottom:8px;left:10px;max-width:550px;padding:4px 10px;background:rgba(24,24,32,0.94);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:#cbd5e1;font-size:11px;font-family:system-ui,-apple-system,sans-serif;z-index:2147483647;pointer-events:none;display:none;box-shadow:0 4px 14px rgba(0,0,0,0.4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity 0.1s ease;';
+      previewTooltip.style.cssText = 'position:fixed;bottom:8px;left:10px;max-width:550px;padding:4px 10px;background:rgba(10,10,12,0.96);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.08);border-radius:6px;color:#e4e4e7;font-size:11px;font-family:system-ui,-apple-system,sans-serif;z-index:2147483647;pointer-events:none;display:none;box-shadow:0 4px 14px rgba(0,0,0,0.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity 0.1s ease;';
       document.documentElement.appendChild(previewTooltip);
     }
     return previewTooltip;
@@ -91,6 +95,24 @@ const NAV_WATCHER_SCRIPT: &str = r#"
       tip.style.display = 'none';
     }
   });
+
+  // Evergreen Neo sleek, arrowless, visible black scrollbars on transparent tracks
+  function injectNeoScrollbarCss() {
+    const root = document.head || document.documentElement;
+    if (!root || document.getElementById('__evergreen_neo_scrollbar')) return;
+    const style = document.createElement('style');
+    style.id = '__evergreen_neo_scrollbar';
+    style.textContent = [
+      'html::-webkit-scrollbar, *::-webkit-scrollbar { width: 9px !important; height: 9px !important; background: transparent !important; }',
+      'html::-webkit-scrollbar-track, *::-webkit-scrollbar-track, html::-webkit-scrollbar-corner, *::-webkit-scrollbar-corner { background: transparent !important; border: none !important; }',
+      'html::-webkit-scrollbar-button, *::-webkit-scrollbar-button, html::-webkit-scrollbar-button:single-button, *::-webkit-scrollbar-button:single-button, html::-webkit-scrollbar-button:double-button, *::-webkit-scrollbar-button:double-button { display: none !important; width: 0 !important; height: 0 !important; background: transparent !important; }',
+      'html::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb { background: rgba(12, 12, 15, 0.88) !important; border-radius: 999px !important; border: 2px solid transparent !important; background-clip: padding-box !important; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16) !important; }',
+      'html::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover { background: rgba(6, 6, 8, 0.96) !important; border: 2px solid transparent !important; background-clip: padding-box !important; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28) !important; }'
+    ].join('\n');
+    root.appendChild(style);
+  }
+  injectNeoScrollbarCss();
+  document.addEventListener('DOMContentLoaded', injectNeoScrollbarCss, { once: true });
 })();
 "#;
 
@@ -122,6 +144,8 @@ pub(crate) enum BrowserEvent {
         request_uri: String,
         error_status: i32,
     },
+    ContextMenuRequested(accelerator::ContextMenuPayload),
+    EdgeCursorTick,
 }
 
 struct WindowContext {
@@ -129,6 +153,7 @@ struct WindowContext {
     window: Arc<Window>,
     tab_manager: TabManager,
     chrome_webview: Option<WebView>,
+    trigger_webview: Option<WebView>,
     sidebar_webview: Option<WebView>,
     is_sidebar_open: bool,
     sidebar_mode: String,
@@ -138,24 +163,33 @@ struct WindowContext {
     window_height: f64,
     find_bar_open: bool,
     permission_bar_open: bool,
+    context_menu_open: bool,
+    neo_state: evergreen_core::neo::NeoOverlayState,
+    command_bar_hide_at_ms: Option<u64>,
+    top_tracker: TopGestureTracker,
+    top_config: TopGestureConfig,
+    top_gesture_highlighted: bool,
+    escape_capture: Arc<AtomicBool>,
+    custom_theme_script: Option<String>,
 }
 
 impl WindowContext {
+    pub fn sync_escape_capture(&self) {
+        let capture = self.context_menu_open
+            || self.neo_state.should_capture_escape(
+                self.is_sidebar_open,
+                self.find_bar_open,
+                self.permission_bar_open,
+            );
+        self.escape_capture.store(capture, Ordering::Release);
+    }
+
     pub fn current_chrome_height(&self) -> f64 {
-        if self.find_bar_open || self.permission_bar_open {
-            114.0
-        } else {
-            CHROME_HEIGHT
-        }
+        CHROME_HEIGHT
     }
 
     pub fn update_layout(&self) {
         let chrome_h = self.current_chrome_height();
-        if let Some(chrome) = &self.chrome_webview {
-            let chrome_bounds = create_bounds(0.0, 0.0, self.window_width, chrome_h);
-            let _ = chrome.set_bounds(chrome_bounds);
-        }
-
         let content_width = if self.is_sidebar_open {
             (self.window_width - 320.0).max(1.0)
         } else {
@@ -181,24 +215,264 @@ impl WindowContext {
                     (self.window_height - chrome_h).max(1.0),
                 );
                 let _ = sidebar.set_bounds(sidebar_bounds);
+                accelerator::bring_webview_to_top(sidebar, false);
+            }
+        }
+
+        if let Some(chrome) = &self.chrome_webview {
+            if self.neo_state.command_bar_open || self.context_menu_open {
+                let overlay_bounds = create_bounds(
+                    0.0,
+                    0.0,
+                    self.window_width.max(1.0),
+                    self.window_height.max(1.0),
+                );
+                let _ = chrome.set_bounds(overlay_bounds);
+                let _ = chrome.set_visible(true);
+                accelerator::bring_webview_to_top(chrome, true);
+            } else if self.find_bar_open && self.permission_bar_open {
+                let capsule_w = (self.window_width - 24.0).max(200.0);
+                let strip_bounds = create_bounds(12.0, 12.0, capsule_w, 102.0);
+                let _ = chrome.set_bounds(strip_bounds);
+                let _ = chrome.set_visible(true);
+                accelerator::bring_webview_to_top(chrome, false);
+            } else if self.find_bar_open {
+                let capsule_w = 360.0_f64.min((self.window_width - 24.0).max(160.0));
+                let capsule_x = (self.window_width - capsule_w - 12.0).max(12.0);
+                let strip_bounds = create_bounds(capsule_x, 12.0, capsule_w, 48.0);
+                let _ = chrome.set_bounds(strip_bounds);
+                let _ = chrome.set_visible(true);
+                accelerator::bring_webview_to_top(chrome, false);
+            } else if self.permission_bar_open {
+                let capsule_w = 460.0_f64.min((self.window_width - 24.0).max(200.0));
+                let capsule_x = ((self.window_width - capsule_w) * 0.5).max(12.0);
+                let strip_bounds = create_bounds(capsule_x, 12.0, capsule_w, 48.0);
+                let _ = chrome.set_bounds(strip_bounds);
+                let _ = chrome.set_visible(true);
+                accelerator::bring_webview_to_top(chrome, false);
+            } else if self.command_bar_hide_at_ms.is_none() {
+                let _ = chrome.set_visible(false);
+            }
+        }
+
+        if let Some(trigger) = &self.trigger_webview {
+            let strip_bounds = create_bounds(0.0, 0.0, self.window_width.max(1.0), chrome_h);
+            let _ = trigger.set_bounds(strip_bounds);
+            let _ = trigger.set_visible(true);
+            if !self.neo_state.command_bar_open
+                && !self.context_menu_open
+                && !self.find_bar_open
+                && !self.permission_bar_open
+            {
+                accelerator::bring_webview_to_top(trigger, false);
             }
         }
     }
 
-    pub fn handle_focus_omnibox(&self) {
-        if let Some(chrome) = &self.chrome_webview {
-            #[cfg(target_os = "windows")]
-            {
-                use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
-                use wry::WebViewExtWindows;
-                let _ = unsafe {
-                    chrome
-                        .controller()
-                        .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-                };
+    pub fn set_gesture_highlighted(&mut self, highlighted: bool) {
+        if self.top_gesture_highlighted != highlighted {
+            self.top_gesture_highlighted = highlighted;
+            if let Some(trigger) = &self.trigger_webview {
+                let _ = trigger.evaluate_script(&format!(
+                    "if (window.__setGestureHighlight) {{ window.__setGestureHighlight({}); }}",
+                    highlighted
+                ));
             }
-            let _ =
-                chrome.evaluate_script("if (window.__focusOmnibox) { window.__focusOmnibox(); }");
+        }
+    }
+
+    pub fn tick_edge_trigger(&mut self, now_ms: u64) -> bool {
+        let cursor_state = accelerator::query_window_cursor_state(&self.window);
+        let Some((cx, cy, pointer_pressed)) = cursor_state else {
+            self.set_gesture_highlighted(false);
+            if !self.neo_state.command_bar_open {
+                self.top_tracker.reset();
+            }
+            return false;
+        };
+
+        let next = self.top_tracker.update(
+            Some((cx, cy)),
+            (self.window_width, self.window_height),
+            now_ms,
+            true,
+            self.neo_state.command_bar_open,
+            false,
+            pointer_pressed,
+            &self.top_config,
+        );
+
+        match next {
+            TopGestureState::HandleIdle | TopGestureState::WaitPointerExit => {
+                self.set_gesture_highlighted(false);
+            }
+            TopGestureState::HandleHovering { .. } => {
+                self.set_gesture_highlighted(true);
+            }
+            TopGestureState::BarOpen { .. } => {
+                self.set_gesture_highlighted(false);
+                if !self.neo_state.command_bar_open {
+                    self.open_command_bar();
+                }
+            }
+        }
+
+        true
+    }
+
+    pub fn sync_command_bar_state(&self, open: bool) {
+        if let Some(chrome) = &self.chrome_webview {
+            let msg = HostToUiMessage::CommandBarStateSync { open };
+            if let Ok(json_str) = serde_json::to_string(&msg) {
+                let script = format!(
+                    "if (window.__commandBarState) {{ window.__commandBarState({}); }}",
+                    json_str
+                );
+                let _ = chrome.evaluate_script(&script);
+            }
+        }
+    }
+
+    pub fn open_command_bar(&mut self) {
+        if self.context_menu_open {
+            self.close_context_menu(true);
+        }
+        self.set_gesture_highlighted(false);
+        self.top_tracker.wait_until_exit();
+        self.command_bar_hide_at_ms = None;
+        self.neo_state.command_bar_open = true;
+        self.sync_escape_capture();
+        self.update_layout();
+        self.sync_ui_state();
+        self.sync_command_bar_state(true);
+        if let Some(chrome) = &self.chrome_webview {
+            accelerator::wake_webview(chrome);
+            accelerator::focus_webview(chrome);
+        }
+    }
+
+    pub fn open_context_menu(
+        &mut self,
+        payload: accelerator::ContextMenuPayload,
+        search_engine_name: &str,
+    ) {
+        if self.tab_manager.active_tab().map(|t| t.id) != Some(payload.tab_id) {
+            return;
+        }
+        let chrome_h = self.current_chrome_height();
+        let (x, y) = match accelerator::query_window_cursor_state(&self.window) {
+            Some((cx, cy, _))
+                if cx >= 0.0
+                    && cx <= self.window_width
+                    && cy >= chrome_h
+                    && cy <= self.window_height =>
+            {
+                (cx, cy)
+            }
+            _ => (
+                payload.loc_x.max(0) as f64,
+                (payload.loc_y.max(0) as f64) + chrome_h,
+            ),
+        };
+
+        let (can_go_back, can_go_forward) = self
+            .tab_manager
+            .active_tab()
+            .map(|t| (t.can_go_back, t.can_go_forward))
+            .unwrap_or((false, false));
+
+        self.set_gesture_highlighted(false);
+        self.command_bar_hide_at_ms = None;
+        self.context_menu_open = true;
+        self.sync_escape_capture();
+        self.update_layout();
+
+        if let Some(chrome) = &self.chrome_webview {
+            let json = serde_json::json!({
+                "x": x,
+                "y": y,
+                "pageUri": payload.page_uri,
+                "linkUri": payload.link_uri,
+                "sourceUri": payload.source_uri,
+                "selectionText": payload.selection_text,
+                "isEditable": payload.is_editable,
+                "targetKind": payload.target_kind,
+                "canGoBack": can_go_back,
+                "canGoForward": can_go_forward,
+                "searchEngineName": search_engine_name,
+            });
+            let script = format!(
+                "if (window.__openContextMenu) {{ window.__openContextMenu({}); }}",
+                json
+            );
+            let _ = chrome.evaluate_script(&script);
+            accelerator::wake_webview(chrome);
+            accelerator::focus_webview(chrome);
+        }
+    }
+
+    pub fn close_context_menu(&mut self, immediate: bool) {
+        if !self.context_menu_open {
+            return;
+        }
+        self.context_menu_open = false;
+        self.sync_escape_capture();
+        if let Some(chrome) = &self.chrome_webview {
+            let _ = chrome
+                .evaluate_script("if (window.__closeContextMenu) { window.__closeContextMenu(); }");
+        }
+        if immediate
+            || self.neo_state.command_bar_open
+            || self.find_bar_open
+            || self.permission_bar_open
+        {
+            self.command_bar_hide_at_ms = None;
+        } else {
+            self.command_bar_hide_at_ms = Some(BrowserApp::now_millis().saturating_add(115));
+        }
+        self.update_layout();
+        if let Some(active) = self.tab_manager.active_tab() {
+            if let Some(wv) = self.tabs.get(&active.id) {
+                accelerator::focus_webview(wv);
+            }
+        }
+    }
+
+    pub fn close_command_bar(&mut self) {
+        if !self.neo_state.command_bar_open {
+            return;
+        }
+        self.neo_state.command_bar_open = false;
+        self.top_tracker.wait_until_exit();
+        self.sync_escape_capture();
+        self.sync_command_bar_state(false);
+        if !self.find_bar_open && !self.permission_bar_open {
+            self.command_bar_hide_at_ms = Some(BrowserApp::now_millis().saturating_add(125));
+        } else {
+            self.command_bar_hide_at_ms = None;
+        }
+        self.update_layout();
+        if let Some(active) = self.tab_manager.active_tab() {
+            if let Some(wv) = self.tabs.get(&active.id) {
+                accelerator::focus_webview(wv);
+            }
+        }
+    }
+
+    pub fn process_pending_command_bar_hide(&mut self, now_ms: u64) {
+        if let Some(hide_at) = self.command_bar_hide_at_ms {
+            if now_ms >= hide_at {
+                self.command_bar_hide_at_ms = None;
+                self.update_layout();
+            }
+        }
+    }
+
+    pub fn toggle_command_bar(&mut self) {
+        if self.neo_state.command_bar_open {
+            self.close_command_bar();
+        } else {
+            self.open_command_bar();
         }
     }
 
@@ -331,20 +605,28 @@ impl WindowContext {
             );
             let proxy_ipc = proxy.clone();
             let win_id = self.id;
-            let wv = WebViewBuilder::new()
+            let mut sb_builder = WebViewBuilder::new()
                 .with_bounds(sidebar_bounds)
                 .with_html(sidebar_ui::SIDEBAR_HTML.as_str())
                 .with_transparent(true)
-                .with_background_color((30, 30, 38, 255))
+                .with_background_color((10, 10, 12, 255))
+                .with_navigation_handler(|nav_url| {
+                    nav_url == "about:blank" || nav_url.starts_with("data:text/html")
+                })
+                .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                 .with_devtools(true)
                 .with_ipc_handler(move |req: wry::http::Request<String>| {
                     if let Ok(msg) = serde_json::from_str::<UiToHostMessage>(req.body()) {
                         let _ = proxy_ipc.send_event(BrowserEvent::Ipc(win_id, msg));
                     }
-                })
-                .build_as_child(window.as_ref())?;
+                });
+            if let Some(theme_script) = &self.custom_theme_script {
+                sb_builder = sb_builder.with_initialization_script(theme_script);
+            }
+            let wv = sb_builder.build_as_child(window.as_ref())?;
 
-            accelerator::attach_accelerator_keys(&wv, win_id, proxy);
+            accelerator::attach_accelerator_keys(&wv, win_id, proxy, self.escape_capture.clone());
+            accelerator::disable_default_context_menu(&wv);
             self.sidebar_webview = Some(wv);
         }
         Ok(())
@@ -382,15 +664,18 @@ impl WindowContext {
         self.sidebar_mode = mode.to_string();
 
         let _ = self.ensure_sidebar_webview(proxy);
+        self.sync_escape_capture();
         self.update_layout();
         if let Some(sidebar) = &self.sidebar_webview {
             let _ = sidebar.set_visible(true);
+            accelerator::bring_webview_to_top(sidebar, false);
         }
         self.update_sidebar_sync(cert_cache);
     }
 
     pub fn close_sidebar(&mut self) {
         self.is_sidebar_open = false;
+        self.sync_escape_capture();
         if let Some(sidebar) = &self.sidebar_webview {
             let _ = sidebar.set_visible(false);
         }
@@ -555,6 +840,22 @@ struct BrowserApp {
     plugins: evergreen_core::plugins::PluginRegistry,
     next_tab_id: AtomicU64,
     allowed_cert_hosts: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    cursor_poll_active: Arc<AtomicBool>,
+    cursor_poll_wake: Arc<(Mutex<bool>, Condvar)>,
+    custom_theme_script: Option<String>,
+}
+
+fn load_overlay_theme_script() -> Option<String> {
+    let data_dir = get_data_directory();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let css = load_safe_theme_css(&data_dir)
+        .or_else(|| exe_dir.as_deref().and_then(load_safe_theme_css))?;
+    let raw_script = build_theme_injection_script(&css)?;
+    Some(format!(
+        "if (document.head) {{ {raw_script} }} else {{ document.addEventListener('DOMContentLoaded', () => {{ {raw_script} }}); }}"
+    ))
 }
 
 impl BrowserApp {
@@ -637,6 +938,37 @@ impl BrowserApp {
             |s| s.features.enable_permissions_prompt,
         ));
 
+        let cursor_poll_active = Arc::new(AtomicBool::new(false));
+        let cursor_poll_wake = Arc::new((Mutex::new(false), Condvar::new()));
+
+        {
+            let poll_active = cursor_poll_active.clone();
+            let poll_wake = cursor_poll_wake.clone();
+            let poll_proxy = proxy.clone();
+            std::thread::spawn(move || loop {
+                {
+                    let (lock, cvar) = &*poll_wake;
+                    if let Ok(mut guard) = lock.lock() {
+                        while !poll_active.load(Ordering::Acquire) {
+                            *guard = false;
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(33));
+                if poll_active.load(Ordering::Acquire)
+                    && poll_proxy.send_event(BrowserEvent::EdgeCursorTick).is_err()
+                {
+                    break;
+                }
+            });
+        }
+
+        let custom_theme_script = load_overlay_theme_script();
+
         Self {
             windows: HashMap::new(),
             proxy,
@@ -647,7 +979,31 @@ impl BrowserApp {
             plugins,
             next_tab_id: AtomicU64::new(1),
             allowed_cert_hosts: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            cursor_poll_active,
+            cursor_poll_wake,
+            custom_theme_script,
         }
+    }
+
+    fn set_cursor_polling(&self, active: bool) {
+        if active {
+            if !self.cursor_poll_active.swap(true, Ordering::AcqRel) {
+                let (lock, cvar) = &*self.cursor_poll_wake;
+                if let Ok(mut guard) = lock.lock() {
+                    *guard = true;
+                    cvar.notify_one();
+                }
+            }
+        } else {
+            self.cursor_poll_active.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn now_millis() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
     }
 
     pub fn now_secs() -> u64 {
@@ -695,7 +1051,7 @@ impl BrowserApp {
         #[cfg(target_os = "windows")]
         {
             use windows::Win32::Foundation::{COLORREF, HWND};
-            use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+            use windows::Win32::Graphics::Gdi::{CreateSolidBrush, InvalidateRect};
             use windows::Win32::UI::WindowsAndMessaging::{SetClassLongPtrW, GCLP_HBRBACKGROUND};
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -712,16 +1068,17 @@ impl BrowserApp {
             if let Ok(handle) = window.window_handle() {
                 if let RawWindowHandle::Win32(win32_handle) = handle.as_raw() {
                     let hwnd = HWND(win32_handle.hwnd.get() as _);
-                    let dark_brush = unsafe { CreateSolidBrush(COLORREF(0x00201818)) }; // RGB(24, 24, 32)
+                    let dark_brush = unsafe { CreateSolidBrush(COLORREF(0x000A0808)) }; // RGB(8, 8, 10)
                     let _ = unsafe {
                         SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, dark_brush.0 as isize)
                     };
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
 
                     let dark_mode: i32 = 1;
                     let _ = unsafe {
                         DwmSetWindowAttribute(hwnd.0 as _, 20, &dark_mode as *const _ as _, 4)
                     };
-                    let caption_color: u32 = 0x00201818;
+                    let caption_color: u32 = 0x000A0808;
                     let _ = unsafe {
                         DwmSetWindowAttribute(hwnd.0 as _, 35, &caption_color as *const _ as _, 4)
                     };
@@ -734,6 +1091,7 @@ impl BrowserApp {
             window: window.clone(),
             tab_manager: TabManager::new(),
             chrome_webview: None,
+            trigger_webview: None,
             sidebar_webview: None,
             is_sidebar_open: false,
             sidebar_mode: "menu".to_string(),
@@ -743,28 +1101,67 @@ impl BrowserApp {
             window_height: win_height,
             find_bar_open: false,
             permission_bar_open: false,
+            context_menu_open: false,
+            neo_state: evergreen_core::neo::NeoOverlayState::default(),
+            command_bar_hide_at_ms: None,
+            top_tracker: TopGestureTracker::new(),
+            top_config: TopGestureConfig::default(),
+            top_gesture_highlighted: false,
+            escape_capture: Arc::new(AtomicBool::new(false)),
+            custom_theme_script: self.custom_theme_script.clone(),
         };
 
-        // Create Chrome Strip WebView
-        let chrome_bounds = create_bounds(0.0, 0.0, win_width, CHROME_HEIGHT);
-        let proxy_ipc = self.proxy.clone();
-
+        // Create hidden-by-default Spotlight Command Bar Overlay WebView
+        let chrome_bounds = create_bounds(0.0, 0.0, win_width, win_height);
         let chrome_html = get_chrome_html(&self.settings.search_engine);
+        let build_chrome = || {
+            let proxy_ipc = self.proxy.clone();
+            let mut builder = WebViewBuilder::new()
+                .with_bounds(chrome_bounds)
+                .with_html(&chrome_html)
+                .with_transparent(true)
+                .with_background_color((0, 0, 0, 0))
+                .with_visible(false)
+                .with_navigation_handler(|nav_url| {
+                    nav_url == "about:blank" || nav_url.starts_with("data:text/html")
+                })
+                .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+                .with_ipc_handler(move |req: wry::http::Request<String>| {
+                    if let Ok(msg) = serde_json::from_str::<UiToHostMessage>(req.body()) {
+                        let _ = proxy_ipc.send_event(BrowserEvent::Ipc(win_id, msg));
+                    }
+                });
+            if let Some(theme_script) = &self.custom_theme_script {
+                builder = builder.with_initialization_script(theme_script);
+            }
+            builder.build_as_child(window.as_ref())
+        };
 
-        match WebViewBuilder::new()
-            .with_bounds(chrome_bounds)
-            .with_html(&chrome_html)
-            .with_transparent(true)
-            .with_background_color((24, 24, 32, 255))
-            .with_ipc_handler(move |req: wry::http::Request<String>| {
-                if let Ok(msg) = serde_json::from_str::<UiToHostMessage>(req.body()) {
-                    let _ = proxy_ipc.send_event(BrowserEvent::Ipc(win_id, msg));
+        let chrome_result = match build_chrome() {
+            Ok(wv) => Ok(wv),
+            Err(err) if format!("{:?}", err).contains("0x800700AA") => {
+                // Another WebView2 process with incompatible options holds the default folder lock;
+                // isolate into a per-PID session subfolder so the UI renders instead of failing blank.
+                if let Some(base) = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER") {
+                    let fallback_dir = std::path::PathBuf::from(base)
+                        .join(format!("session_{}", std::process::id()));
+                    let _ = std::fs::create_dir_all(&fallback_dir);
+                    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &fallback_dir);
                 }
-            })
-            .build_as_child(window.as_ref())
-        {
+                build_chrome()
+            }
+            Err(err) => Err(err),
+        };
+
+        match chrome_result {
             Ok(chrome_wv) => {
-                accelerator::attach_accelerator_keys(&chrome_wv, win_id, self.proxy.clone());
+                accelerator::attach_accelerator_keys(
+                    &chrome_wv,
+                    win_id,
+                    self.proxy.clone(),
+                    win_ctx.escape_capture.clone(),
+                );
+                accelerator::disable_default_context_menu(&chrome_wv);
                 let version_script = format!(
                     "if (window.__syncEngineInfo) {{ window.__syncEngineInfo('{}'); }}",
                     self.runtime_version
@@ -780,6 +1177,41 @@ impl BrowserApp {
             Err(e) => eprintln!("Failed to create chrome webview: {:?}", e),
         }
 
+        // Create always-available dedicated top Navigation Gesture Strip WebView
+        let trigger_bounds = create_bounds(0.0, 0.0, win_width.max(1.0), CHROME_HEIGHT);
+        let proxy_trigger_ipc = self.proxy.clone();
+        let mut trigger_builder = WebViewBuilder::new()
+            .with_bounds(trigger_bounds)
+            .with_html(get_trigger_html())
+            .with_transparent(false)
+            .with_background_color((8, 8, 10, 255))
+            .with_visible(true)
+            .with_navigation_handler(|nav_url| {
+                nav_url == "about:blank" || nav_url.starts_with("data:text/html")
+            })
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_ipc_handler(move |req: wry::http::Request<String>| {
+                if let Ok(msg) = serde_json::from_str::<UiToHostMessage>(req.body()) {
+                    let _ = proxy_trigger_ipc.send_event(BrowserEvent::Ipc(win_id, msg));
+                }
+            });
+        if let Some(theme_script) = &self.custom_theme_script {
+            trigger_builder = trigger_builder.with_initialization_script(theme_script);
+        }
+        match trigger_builder.build_as_child(window.as_ref()) {
+            Ok(trigger_wv) => {
+                accelerator::attach_accelerator_keys(
+                    &trigger_wv,
+                    win_id,
+                    self.proxy.clone(),
+                    win_ctx.escape_capture.clone(),
+                );
+                accelerator::disable_default_context_menu(&trigger_wv);
+                win_ctx.trigger_webview = Some(trigger_wv);
+            }
+            Err(e) => eprintln!("Failed to create edge trigger webview: {:?}", e),
+        }
+
         // Sidebar webview is lazily instantiated on demand in open_sidebar()
         self.windows.insert(win_id, win_ctx);
 
@@ -791,6 +1223,7 @@ impl BrowserApp {
         self.handle_create_tab(win_id, target_url);
 
         window.set_visible(true);
+        self.set_cursor_polling(true);
         Some(win_id)
     }
 
@@ -805,6 +1238,7 @@ impl BrowserApp {
         win_height: f64,
         is_sidebar_open: bool,
         chrome_h: f64,
+        escape_capture: Arc<AtomicBool>,
     ) -> Result<WebView, wry::Error> {
         let content_width = if is_sidebar_open {
             (win_width - 320.0).max(1.0)
@@ -841,7 +1275,7 @@ impl BrowserApp {
             .with_bounds(bounds)
             .with_incognito(!is_persistent)
             .with_transparent(true)
-            .with_background_color((24, 24, 32, 255))
+            .with_background_color((8, 8, 10, 255))
             .with_initialization_script(&init_script)
             .with_devtools(true);
 
@@ -935,7 +1369,7 @@ impl BrowserApp {
             })
             .build_as_child(window)?;
 
-        accelerator::attach_accelerator_keys(&webview, win_id, self.proxy.clone());
+        accelerator::attach_accelerator_keys(&webview, win_id, self.proxy.clone(), escape_capture);
         accelerator::attach_navigation_events(
             &webview,
             win_id,
@@ -983,6 +1417,7 @@ impl BrowserApp {
             let win_height = win_ctx.window_height;
             let is_sidebar_open = win_ctx.is_sidebar_open;
             let chrome_h = win_ctx.current_chrome_height();
+            let escape_capture = win_ctx.escape_capture.clone();
 
             match self.create_tab_webview(
                 win_id,
@@ -993,6 +1428,7 @@ impl BrowserApp {
                 win_height,
                 is_sidebar_open,
                 chrome_h,
+                escape_capture,
             ) {
                 Ok(wv) => {
                     let _ = wv.set_visible(true);
@@ -1000,6 +1436,7 @@ impl BrowserApp {
                         let is_persistent = self.settings.is_site_persistent(&target_url);
                         win_ctx.tabs.insert(actual_id, wv);
                         win_ctx.tab_persisted.insert(actual_id, is_persistent);
+                        win_ctx.update_layout();
                         win_ctx.sync_ui_state();
                         win_ctx.update_sidebar_sync(&self.cert_cache);
                         let default_zoom = self.settings.appearance.default_zoom_level;
@@ -1191,6 +1628,7 @@ impl BrowserApp {
                                 win_ctx.window_height,
                                 win_ctx.is_sidebar_open,
                                 win_ctx.current_chrome_height(),
+                                win_ctx.escape_capture.clone(),
                             ))
                         }
                     } else {
@@ -1201,8 +1639,15 @@ impl BrowserApp {
                 };
 
                 // Scope 2: partition transition (ephemeral <-> persistent): recreate webview
-                if let Some((active_id, window, win_width, win_height, is_sidebar_open, chrome_h)) =
-                    tab_info
+                if let Some((
+                    active_id,
+                    window,
+                    win_width,
+                    win_height,
+                    is_sidebar_open,
+                    chrome_h,
+                    escape_capture,
+                )) = tab_info
                 {
                     match self.create_tab_webview(
                         win_id,
@@ -1213,12 +1658,14 @@ impl BrowserApp {
                         win_height,
                         is_sidebar_open,
                         chrome_h,
+                        escape_capture,
                     ) {
                         Ok(new_wv) => {
                             let _ = new_wv.set_visible(true);
                             if let Some(win_ctx) = self.windows.get_mut(&win_id) {
                                 win_ctx.tabs.insert(active_id, new_wv);
                                 win_ctx.tab_persisted.insert(active_id, desired_persistent);
+                                win_ctx.update_layout();
                                 win_ctx.sync_ui_state();
                                 win_ctx.update_sidebar_sync(&self.cert_cache);
                             }
@@ -1330,24 +1777,39 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     }
                 }
                 UiToHostMessage::CreateTab { url } => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        win.close_command_bar();
+                    }
                     self.handle_create_tab(win_id, url);
                 }
                 UiToHostMessage::OpenNewWindow => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        win.close_command_bar();
+                    }
                     self.create_browser_window(event_loop, None);
                 }
                 UiToHostMessage::SwitchTab { id } => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
                         win.handle_switch_tab(id, &self.cert_cache);
+                        win.close_command_bar();
                     }
                 }
                 UiToHostMessage::CloseTab { id } => {
                     self.handle_close_tab(win_id, id, event_loop);
                 }
                 UiToHostMessage::Navigate { url } => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        win.close_command_bar();
+                    }
                     self.handle_navigate(win_id, &url);
                 }
                 UiToHostMessage::GoBack => {
-                    if let Some(win) = self.windows.get(&win_id) {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
                         if let Some(active) = win.tab_manager.active_tab() {
                             if let Some(wv) = win.tabs.get(&active.id) {
                                 let _ = wv.go_back();
@@ -1356,7 +1818,8 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     }
                 }
                 UiToHostMessage::GoForward => {
-                    if let Some(win) = self.windows.get(&win_id) {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
                         if let Some(active) = win.tab_manager.active_tab() {
                             if let Some(wv) = win.tabs.get(&active.id) {
                                 let _ = wv.go_forward();
@@ -1365,7 +1828,8 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     }
                 }
                 UiToHostMessage::Reload => {
-                    let reload_nav = if let Some(win) = self.windows.get(&win_id) {
+                    let reload_nav = if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
                         if let Some(active) = win.tab_manager.active_tab() {
                             let desired = self.settings.is_site_persistent(&active.url);
                             let current =
@@ -1398,30 +1862,29 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     }
                 }
                 UiToHostMessage::MenuToggled { open } => {
-                    if let Some(win) = self.windows.get(&win_id) {
-                        if let Some(chrome) = &win.chrome_webview {
-                            let height = if open {
-                                260.0
-                            } else {
-                                win.current_chrome_height()
-                            };
-                            let chrome_bounds = create_bounds(0.0, 0.0, win.window_width, height);
-                            let _ = chrome.set_bounds(chrome_bounds);
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        if open {
+                            win.open_command_bar();
+                        } else {
+                            win.close_command_bar();
                         }
                     }
                 }
                 UiToHostMessage::ToggleMenuPanel => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_command_bar();
                         win.toggle_sidebar("menu", &self.cert_cache, self.proxy.clone());
                     }
                 }
                 UiToHostMessage::ToggleSecurityPanel => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_command_bar();
                         win.toggle_sidebar("security", &self.cert_cache, self.proxy.clone());
                     }
                 }
                 UiToHostMessage::ToggleDownloadsSidebar => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_command_bar();
                         win.toggle_sidebar("downloads", &self.cert_cache, self.proxy.clone());
                     }
                 }
@@ -1458,7 +1921,8 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     }
                 }
                 UiToHostMessage::OpenDevTools => {
-                    if let Some(win) = self.windows.get(&win_id) {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
                         if let Some(active) = win.tab_manager.active_tab() {
                             if let Some(wv) = win.tabs.get(&active.id) {
                                 wv.open_devtools();
@@ -1470,6 +1934,10 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     self.show_native_menu(win_id, x, y, event_loop);
                 }
                 UiToHostMessage::OpenSettings => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        win.close_command_bar();
+                    }
                     self.handle_open_settings(win_id);
                 }
                 UiToHostMessage::SetSearchEngine { engine } => {
@@ -1523,7 +1991,10 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 }
                 UiToHostMessage::OpenFindInPage => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        win.close_command_bar();
                         win.find_bar_open = true;
+                        win.sync_escape_capture();
                         win.update_layout();
                     }
                 }
@@ -1535,6 +2006,7 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 UiToHostMessage::CloseFindInPage => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
                         win.find_bar_open = false;
+                        win.sync_escape_capture();
                         win.handle_close_find_in_page();
                         win.update_layout();
                     }
@@ -1551,6 +2023,7 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 }
                 UiToHostMessage::OpenDownloads => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_command_bar();
                         win.toggle_sidebar("downloads", &self.cert_cache, self.proxy.clone());
                     }
                 }
@@ -1559,12 +2032,14 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 UiToHostMessage::OpenPermissionPrompt => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
                         win.permission_bar_open = true;
+                        win.sync_escape_capture();
                         win.update_layout();
                     }
                 }
                 UiToHostMessage::ClosePermissionPrompt => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
                         win.permission_bar_open = false;
+                        win.sync_escape_capture();
                         win.update_layout();
                     }
                 }
@@ -1683,7 +2158,84 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                         }
                     }
                 }
+                UiToHostMessage::OpenCommandBar | UiToHostMessage::EdgeTriggerClicked => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.open_command_bar();
+                    }
+                }
+                UiToHostMessage::CloseCommandBar | UiToHostMessage::CloseTopBar => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_command_bar();
+                    }
+                }
+                UiToHostMessage::TopBarFocusChanged { .. } => {}
+                UiToHostMessage::OpenUrlInNewWindow { url } => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        win.close_command_bar();
+                    }
+                    let target = resolve_tab_url(Some(url), self.settings.search_url_template());
+                    self.create_browser_window(event_loop, Some(target));
+                }
+                UiToHostMessage::CloseContextMenu => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(false);
+                    }
+                }
+                UiToHostMessage::CopyToClipboard { text } => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                    }
+                    let _ = accelerator::copy_text_to_clipboard(&text);
+                }
+                UiToHostMessage::ContextEditAction { op } => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        if let Some(active) = win.tab_manager.active_tab() {
+                            if let Some(wv) = win.tabs.get(&active.id) {
+                                accelerator::focus_webview(wv);
+                                match op.as_str() {
+                                    "cut" => accelerator::trigger_shortcut_ctrl_key(0x58),
+                                    "copy" => accelerator::trigger_shortcut_ctrl_key(0x43),
+                                    "paste" => accelerator::trigger_shortcut_ctrl_key(0x56),
+                                    "select_all" => {
+                                        let _ =
+                                            wv.evaluate_script("document.execCommand('selectAll')");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                UiToHostMessage::SaveMediaUrl { url } => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_context_menu(true);
+                        if url.starts_with("http://")
+                            || url.starts_with("https://")
+                            || url.starts_with("data:image/")
+                        {
+                            if let Some(active) = win.tab_manager.active_tab() {
+                                if let Some(wv) = win.tabs.get(&active.id) {
+                                    if let Ok(json_url) = serde_json::to_string(&url) {
+                                        let script = format!(
+                                            "(() => {{ const u = {json_url}; const a = document.createElement('a'); a.href = u; a.download = ''; a.style.display = 'none'; document.body.appendChild(a); a.click(); a.remove(); }})();"
+                                        );
+                                        let _ = wv.evaluate_script(&script);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
+            BrowserEvent::ContextMenuRequested(payload) => {
+                let win_id = payload.window_id;
+                let engine_name = self.settings.search_engine_display_name().to_string();
+                if let Some(win) = self.windows.get_mut(&win_id) {
+                    win.open_context_menu(payload, &engine_name);
+                }
+            }
             BrowserEvent::TabTitleChanged(win_id, tab_id, title) => {
                 if let Some(win) = self.windows.get_mut(&win_id) {
                     win.tab_manager.update_title(tab_id, title);
@@ -1797,7 +2349,7 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     } else if let Some(wv) = win.tabs.get(&tab_id) {
                         // Render per-tab recovery banner directly inside the crashed tab's webview
                         let crash_banner_html = format!(
-                            r#"data:text/html,<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tab Stopped Responding</title><style>body{{margin:0;padding:0;background:%23181820;color:%23f1f5f9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;}}.box{{text-align:center;max-width:480px;padding:32px;background:%231f1f2a;border:1px solid rgba(255,255,255,0.08);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,0.5);}}.icon{{font-size:40px;margin-bottom:12px;}}h1{{font-size:20px;font-weight:600;margin:0 0 8px 0;color:%23f87171;}}p{{font-size:13px;color:%2394a3b8;line-height:1.5;margin:0 0 24px 0;}}button{{background:%233b82f6;color:white;border:none;border-radius:6px;padding:10px 20px;font-size:13px;font-weight:500;cursor:pointer;}}button:hover{{background:%232563eb;}}</style></head><body><div class="box"><div class="icon">⚠️</div><h1>Page Stopped Responding</h1><p>This web page or renderer process encountered a problem and had to be halted. Other tabs and your browser session remain safe.</p><button onclick="if(window.ipc){{window.ipc.postMessage(JSON.stringify({{action:'ReloadTab',payload:{{tab_id:{}}}}}));}}else{{location.reload();}}">Reload Page</button></div></body></html>"#,
+                            r#"data:text/html,<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tab Stopped Responding</title><style>body{{margin:0;padding:0;background:%23070709;color:%23f4f4f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;}}.box{{text-align:center;max-width:480px;padding:32px;background:%23101014;border:1px solid rgba(255,255,255,0.075);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,0.65);}}.icon{{font-size:40px;margin-bottom:12px;}}h1{{font-size:20px;font-weight:600;margin:0 0 8px 0;color:%23f87171;}}p{{font-size:13px;color:%2384848e;line-height:1.5;margin:0 0 24px 0;}}button{{background:%23a3e635;color:%23070709;border:none;border-radius:6px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;}}button:hover{{background:%23bef264;}}</style></head><body><div class="box"><div class="icon">⚠️</div><h1>Page Stopped Responding</h1><p>This web page or renderer process encountered a problem and had to be halted. Other tabs and your browser session remain safe.</p><button onclick="if(window.ipc){{window.ipc.postMessage(JSON.stringify({{action:'ReloadTab',payload:{{tab_id:{}}}}}));}}else{{location.reload();}}">Reload Page</button></div></body></html>"#,
                             tab_id.0
                         );
                         let _ = wv.load_url(&crash_banner_html);
@@ -1818,7 +2370,7 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 if let Some(win) = self.windows.get(&window_id) {
                     if let Some(wv) = win.tabs.get(&tab_id) {
                         let warning_html = format!(
-                            r#"data:text/html,<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Security Warning: Untrusted Certificate</title><style>:root{{color-scheme:dark;--bg-gradient:radial-gradient(circle at 50% 25%,%2322222e 0%,%2316161d 100%);--surface-card:rgba(255,255,255,0.04);--border-subtle:rgba(255,255,255,0.08);--text-main:%23f0f0f5;--text-muted:%239595a8;--accent:%234e8cff;--accent-hover:%233b76e1;--danger:%23ef4444;--font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;}}*{{box-sizing:border-box;margin:0;padding:0;}}body{{background:var(--bg-gradient);color:var(--text-main);font-family:var(--font-family);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 24px;user-select:none;}}.card{{background:var(--surface-card);backdrop-filter:blur(16px);border:1px solid var(--border-subtle);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,0.5);padding:40px 36px;max-width:540px;width:100%;text-align:center;}}.icon-badge{{width:64px;height:64px;margin:0 auto 20px;border-radius:50%;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);display:flex;align-items:center;justify-content:center;}}.icon-badge svg{{width:32px;height:32px;stroke:var(--danger);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none;}}h1{{font-size:22px;font-weight:600;letter-spacing:-0.3px;margin-bottom:12px;color:var(--text-main);}}p.desc{{font-size:13px;color:var(--text-muted);line-height:1.6;margin-bottom:20px;}}p.desc strong{{color:var(--text-main);word-break:break-all;}}.uri-container{{margin-bottom:24px;padding:10px 14px;background:rgba(0,0,0,0.3);border:1px solid var(--border-subtle);border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;font-family:monospace;}}.uri-text{{color:%23cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;text-align:left;}}.error-code{{color:%23f87171;background:rgba(239,68,68,0.15);padding:2px 8px;border-radius:4px;font-size:11px;flex-shrink:0;}}.button-group{{display:flex;align-items:center;justify-content:center;gap:12px;}}button{{border:none;border-radius:8px;padding:10px 22px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s ease;}}.btn-safety{{background:var(--accent);color:%23ffffff;font-weight:600;box-shadow:0 4px 14px rgba(78,140,255,0.3);}}.btn-safety:hover{{background:var(--accent-hover);}}.btn-advanced{{background:rgba(255,255,255,0.06);color:var(--text-muted);border:1px solid var(--border-subtle);}}.btn-advanced:hover{{background:rgba(255,255,255,0.1);color:var(--text-main);}}.advanced-drawer{{display:none;margin-top:24px;padding:18px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.06);border-radius:10px;text-align:left;}}.advanced-drawer p{{font-size:12px;color:var(--text-muted);line-height:1.6;margin-bottom:14px;}}.btn-proceed{{background:transparent;color:%23f87171;padding:6px 12px;border:1px solid rgba(239,68,68,0.3);border-radius:6px;font-size:12px;display:inline-block;}}.btn-proceed:hover{{background:rgba(239,68,68,0.12);color:%23fca5a5;}}</style></head><body><div class="card"><div class="icon-badge"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div><h1>Your connection is not private</h1><p class="desc">Evergreen Browser prevented connection to <strong>{host}</strong> because its security certificate is untrusted, self-signed, or expired. Attackers might be trying to steal your information.</p><div class="uri-container"><span class="uri-text">{request_uri}</span><span class="error-code">NET::ERR_CERT_INVALID</span></div><div class="button-group"><button class="btn-safety" id="safetyBtn" onclick="goBack()">Go Back to Safety</button><button class="btn-advanced" id="advancedBtn" onclick="toggleAdvanced()">Advanced ▾</button></div><div class="advanced-drawer" id="advancedDrawer"><p>This server could not prove that it is <strong>{host}</strong>; its security certificate is not trusted by your computer's operating system. This may be caused by a misconfiguration or an attacker intercepting your connection.</p><button class="btn-proceed" id="proceedBtn" onclick="bypass()">Proceed to {host} (unsafe)</button></div></div><script>function goBack(){{if(window.history.length>1){{window.history.back();}}else{{location.href='evergreen://newtab';}}}}function toggleAdvanced(){{const d=document.getElementById('advancedDrawer');const b=document.getElementById('advancedBtn');const h=(d.style.display==='none'||!d.style.display);d.style.display=h?'block':'none';b.textContent=h?'Advanced ▴':'Advanced ▾';}}function bypass(){{if(window.ipc){{window.ipc.postMessage(JSON.stringify({{action:'BypassCertificateError',payload:{{tab_id:{tab_id},host:'{host}',url:'{request_uri}'}}}}));}}else{{location.reload();}}}}</script></body></html>"#,
+                            r#"data:text/html,<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Security Warning: Untrusted Certificate</title><style>:root{{color-scheme:dark;--bg-gradient:radial-gradient(circle at 50% 25%,%23101014 0%,%23070709 100%);--surface-card:rgba(255,255,255,0.025);--border-subtle:rgba(255,255,255,0.075);--text-main:%23f4f4f5;--text-muted:%2384848e;--accent:%23a3e635;--accent-hover:%23bef264;--danger:%23ef4444;--font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;}}*{{box-sizing:border-box;margin:0;padding:0;}}body{{background:var(--bg-gradient);color:var(--text-main);font-family:var(--font-family);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 24px;user-select:none;}}.card{{background:var(--surface-card);backdrop-filter:blur(16px);border:1px solid var(--border-subtle);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,0.55);padding:40px 36px;max-width:540px;width:100%;text-align:center;}}.icon-badge{{width:64px;height:64px;margin:0 auto 20px;border-radius:50%;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);display:flex;align-items:center;justify-content:center;}}.icon-badge svg{{width:32px;height:32px;stroke:var(--danger);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none;}}h1{{font-size:22px;font-weight:600;letter-spacing:-0.3px;margin-bottom:12px;color:var(--text-main);}}p.desc{{font-size:13px;color:var(--text-muted);line-height:1.6;margin-bottom:20px;}}p.desc strong{{color:var(--text-main);word-break:break-all;}}.uri-container{{margin-bottom:24px;padding:10px 14px;background:rgba(0,0,0,0.3);border:1px solid var(--border-subtle);border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;font-family:monospace;}}.uri-text{{color:%23e4e4e7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;text-align:left;}}.error-code{{color:%23f87171;background:rgba(239,68,68,0.15);padding:2px 8px;border-radius:4px;font-size:11px;flex-shrink:0;}}.button-group{{display:flex;align-items:center;justify-content:center;gap:12px;}}button{{border:none;border-radius:8px;padding:10px 22px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s ease;}}.btn-safety{{background:var(--accent);color:%230b0b0d;font-weight:600;box-shadow:0 4px 14px rgba(163,230,53,0.22);}}.btn-safety:hover{{background:var(--accent-hover);}}.btn-advanced{{background:rgba(255,255,255,0.06);color:var(--text-muted);border:1px solid var(--border-subtle);}}.btn-advanced:hover{{background:rgba(255,255,255,0.1);color:var(--text-main);}}.advanced-drawer{{display:none;margin-top:24px;padding:18px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.06);border-radius:10px;text-align:left;}}.advanced-drawer p{{font-size:12px;color:var(--text-muted);line-height:1.6;margin-bottom:14px;}}.btn-proceed{{background:transparent;color:%23f87171;padding:6px 12px;border:1px solid rgba(239,68,68,0.3);border-radius:6px;font-size:12px;display:inline-block;}}.btn-proceed:hover{{background:rgba(239,68,68,0.12);color:%23fca5a5;}}</style></head><body><div class="card"><div class="icon-badge"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div><h1>Your connection is not private</h1><p class="desc">Evergreen Neo prevented connection to <strong>{host}</strong> because its security certificate is untrusted, self-signed, or expired. Attackers might be trying to steal your information.</p><div class="uri-container"><span class="uri-text">{request_uri}</span><span class="error-code">NET::ERR_CERT_INVALID</span></div><div class="button-group"><button class="btn-safety" id="safetyBtn" onclick="goBack()">Go Back to Safety</button><button class="btn-advanced" id="advancedBtn" onclick="toggleAdvanced()">Advanced ▾</button></div><div class="advanced-drawer" id="advancedDrawer"><p>This server could not prove that it is <strong>{host}</strong>; its security certificate is not trusted by your computer's operating system. This may be caused by a misconfiguration or an attacker intercepting your connection.</p><button class="btn-proceed" id="proceedBtn" onclick="bypass()">Proceed to {host} (unsafe)</button></div></div><script>function goBack(){{if(window.history.length>1){{window.history.back();}}else{{location.href='evergreen://newtab';}}}}function toggleAdvanced(){{const d=document.getElementById('advancedDrawer');const b=document.getElementById('advancedBtn');const h=(d.style.display==='none'||!d.style.display);d.style.display=h?'block':'none';b.textContent=h?'Advanced ▴':'Advanced ▾';}}function bypass(){{if(window.ipc){{window.ipc.postMessage(JSON.stringify({{action:'BypassCertificateError',payload:{{tab_id:{tab_id},host:'{host}',url:'{request_uri}'}}}}));}}else{{location.reload();}}}}</script></body></html>"#,
                             host = host,
                             request_uri = request_uri,
                             tab_id = tab_id.0
@@ -1853,14 +2405,24 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                         }
                     }
                 }
-                "Ctrl+L" | "Ctrl+E" | "Ctrl+K" => {
-                    if let Some(win) = self.windows.get(&win_id) {
-                        win.handle_focus_omnibox();
+                "Ctrl+L" | "Ctrl+E" => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.open_command_bar();
+                    }
+                }
+                "Ctrl+K" => {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.toggle_command_bar();
                     }
                 }
                 "Ctrl+F" => {
-                    if let Some(win) = self.windows.get(&win_id) {
+                    if let Some(win) = self.windows.get_mut(&win_id) {
+                        win.close_command_bar();
+                        win.find_bar_open = true;
+                        win.sync_escape_capture();
+                        win.update_layout();
                         if let Some(chrome) = &win.chrome_webview {
+                            accelerator::focus_webview(chrome);
                             let _ = chrome.evaluate_script(
                                 "if (window.__toggleFindBar) { window.__toggleFindBar(); }",
                             );
@@ -1919,37 +2481,27 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 }
                 "Ctrl+Tab" => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
-                        let tabs = win.tab_manager.tabs();
-                        if tabs.len() > 1 {
-                            let current_idx = tabs
-                                .iter()
-                                .position(|t| {
-                                    Some(t.id) == win.tab_manager.active_tab().map(|a| a.id)
-                                })
-                                .unwrap_or(0);
-                            let next_idx = (current_idx + 1) % tabs.len();
-                            let next_id = tabs[next_idx].id;
-                            win.handle_switch_tab(next_id, &self.cert_cache);
+                        if win.neo_state.command_bar_open {
+                            if let Some(chrome) = &win.chrome_webview {
+                                let _ = chrome.evaluate_script(
+                                    "if (window.__stepTabSelection) { window.__stepTabSelection(1); }",
+                                );
+                            }
+                        } else {
+                            win.open_command_bar();
                         }
                     }
                 }
                 "Ctrl+Shift+Tab" => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
-                        let tabs = win.tab_manager.tabs();
-                        if tabs.len() > 1 {
-                            let current_idx = tabs
-                                .iter()
-                                .position(|t| {
-                                    Some(t.id) == win.tab_manager.active_tab().map(|a| a.id)
-                                })
-                                .unwrap_or(0);
-                            let prev_idx = if current_idx == 0 {
-                                tabs.len() - 1
-                            } else {
-                                current_idx - 1
-                            };
-                            let prev_id = tabs[prev_idx].id;
-                            win.handle_switch_tab(prev_id, &self.cert_cache);
+                        if win.neo_state.command_bar_open {
+                            if let Some(chrome) = &win.chrome_webview {
+                                let _ = chrome.evaluate_script(
+                                    "if (window.__stepTabSelection) { window.__stepTabSelection(-1); }",
+                                );
+                            }
+                        } else {
+                            win.open_command_bar();
                         }
                     }
                 }
@@ -2019,14 +2571,32 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 }
                 "Escape" => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
-                        if win.is_sidebar_open {
+                        if win.neo_state.command_bar_open {
+                            win.close_command_bar();
+                        } else if win.find_bar_open {
+                            win.find_bar_open = false;
+                            win.sync_escape_capture();
+                            win.handle_close_find_in_page();
+                            win.update_layout();
+                            if let Some(c) = &win.chrome_webview {
+                                let _ = c.evaluate_script(
+                                    "if (window.__closeFindBar) { window.__closeFindBar(); }",
+                                );
+                            }
+                            if let Some(active) = win.tab_manager.active_tab() {
+                                if let Some(wv) = win.tabs.get(&active.id) {
+                                    accelerator::focus_webview(wv);
+                                }
+                            }
+                        } else if win.is_sidebar_open {
                             win.close_sidebar();
                             if let Some(c) = &win.chrome_webview {
                                 let _ = c.evaluate_script("if (window.__syncSidebarState) window.__syncSidebarState(null);");
                             }
-                        } else if let Some(active) = win.tab_manager.active_tab() {
-                            if let Some(wv) = win.tabs.get(&active.id) {
-                                let _ = wv.evaluate_script("window.stop()");
+                            if let Some(active) = win.tab_manager.active_tab() {
+                                if let Some(wv) = win.tabs.get(&active.id) {
+                                    accelerator::focus_webview(wv);
+                                }
                             }
                         }
                     }
@@ -2042,6 +2612,19 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 }
                 _ => {}
             },
+            BrowserEvent::EdgeCursorTick => {
+                let now_ms = Self::now_millis();
+                let mut any_foreground = false;
+                for win_ctx in self.windows.values_mut() {
+                    win_ctx.process_pending_command_bar_hide(now_ms);
+                    if win_ctx.tick_edge_trigger(now_ms) {
+                        any_foreground = true;
+                    }
+                }
+                if !any_foreground {
+                    self.set_cursor_polling(false);
+                }
+            }
         }
     }
 
@@ -2055,6 +2638,7 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
             WindowEvent::CloseRequested => {
                 self.windows.remove(&window_id);
                 if self.windows.is_empty() {
+                    self.set_cursor_polling(false);
                     event_loop.exit();
                 }
             }
@@ -2064,6 +2648,10 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     let logical = physical_size.to_logical::<f64>(scale);
                     win_ctx.window_width = logical.width;
                     win_ctx.window_height = logical.height;
+                    if logical.width <= 0.0 || logical.height <= 0.0 {
+                        win_ctx.set_gesture_highlighted(false);
+                        win_ctx.top_tracker.reset();
+                    }
                     win_ctx.update_layout();
                 }
             }
@@ -2074,9 +2662,32 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 if let Some(win_ctx) = self.windows.get(&window_id) {
                     win_ctx.wake_active();
                 }
+                self.set_cursor_polling(true);
+            }
+            WindowEvent::CursorEntered { .. } => {
+                if let Some(win_ctx) = self.windows.get(&window_id) {
+                    if accelerator::query_window_cursor_state(&win_ctx.window).is_some() {
+                        self.set_cursor_polling(true);
+                    }
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.logical_key {
+                    Key::Named(NamedKey::Tab) if self.modifiers.control_key() => {
+                        let delta = if self.modifiers.shift_key() { -1 } else { 1 };
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            if win.neo_state.command_bar_open {
+                                if let Some(chrome) = &win.chrome_webview {
+                                    let _ = chrome.evaluate_script(&format!(
+                                        "if (window.__stepTabSelection) {{ window.__stepTabSelection({}); }}",
+                                        delta
+                                    ));
+                                }
+                            } else {
+                                win.open_command_bar();
+                            }
+                        }
+                    }
                     Key::Named(NamedKey::F12) => {
                         if let Some(win) = self.windows.get(&window_id) {
                             if let Some(active) = win.tab_manager.active_tab() {
@@ -2118,20 +2729,30 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                         }
                     }
                     Key::Character(ref s)
-                        if (s.eq_ignore_ascii_case("l")
-                            || s.eq_ignore_ascii_case("e")
-                            || s.eq_ignore_ascii_case("k"))
+                        if (s.eq_ignore_ascii_case("l") || s.eq_ignore_ascii_case("e"))
                             && self.modifiers.control_key() =>
                     {
-                        if let Some(win) = self.windows.get(&window_id) {
-                            win.handle_focus_omnibox();
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.open_command_bar();
+                        }
+                    }
+                    Key::Character(ref s)
+                        if s.eq_ignore_ascii_case("k") && self.modifiers.control_key() =>
+                    {
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.toggle_command_bar();
                         }
                     }
                     Key::Character(ref s)
                         if s.eq_ignore_ascii_case("f") && self.modifiers.control_key() =>
                     {
-                        if let Some(win) = self.windows.get(&window_id) {
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.close_command_bar();
+                            win.find_bar_open = true;
+                            win.sync_escape_capture();
+                            win.update_layout();
                             if let Some(chrome) = &win.chrome_webview {
+                                accelerator::focus_webview(chrome);
                                 let _ = chrome.evaluate_script(
                                     "if (window.__toggleFindBar) { window.__toggleFindBar(); }",
                                 );
@@ -2186,16 +2807,24 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     }
                     Key::Named(NamedKey::Escape) => {
                         if let Some(win) = self.windows.get_mut(&window_id) {
-                            if win.sidebar_webview.is_some() {
-                                win.sidebar_webview = None;
-                                win.is_sidebar_open = false;
+                            if win.context_menu_open {
+                                win.close_context_menu(false);
+                            } else if win.neo_state.command_bar_open {
+                                win.close_command_bar();
+                            } else if win.find_bar_open {
+                                win.find_bar_open = false;
+                                win.sync_escape_capture();
+                                win.handle_close_find_in_page();
                                 win.update_layout();
                                 if let Some(c) = &win.chrome_webview {
-                                    let _ = c.evaluate_script("if (window.__syncSidebarState) window.__syncSidebarState(null);");
+                                    let _ = c.evaluate_script(
+                                        "if (window.__closeFindBar) { window.__closeFindBar(); }",
+                                    );
                                 }
-                            } else if let Some(active) = win.tab_manager.active_tab() {
-                                if let Some(wv) = win.tabs.get(&active.id) {
-                                    let _ = wv.evaluate_script("window.stop()");
+                            } else if win.is_sidebar_open {
+                                win.close_sidebar();
+                                if let Some(c) = &win.chrome_webview {
+                                    let _ = c.evaluate_script("if (window.__syncSidebarState) window.__syncSidebarState(null);");
                                 }
                             }
                         }
@@ -2299,8 +2928,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             unsafe {
                 let _ = MessageBoxW(
                     None,
-                    w!("Running Evergreen Browser with Administrator privileges is prohibited for security reasons.\n\nPlease launch the browser as a standard user."),
-                    w!("Evergreen Browser - Security Warning"),
+                    w!("Running Evergreen Neo with Administrator privileges is prohibited for security reasons.\n\nPlease launch the browser as a standard user."),
+                    w!("Evergreen Neo - Security Warning"),
                     MB_OK | MB_ICONERROR,
                 );
             }
@@ -2338,6 +2967,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wv2_data_dir = data_dir.join("webview2_data");
     let _ = std::fs::create_dir_all(&wv2_data_dir);
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &wv2_data_dir);
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--enable-features=OverlayScrollbar,FluentOverlayScrollbar",
+        );
+    }
 
     if evergreen_core::env::is_portable_mode(&exe_dir, &args) {
         println!(
@@ -2398,6 +3033,24 @@ mod ipc_trust_tests {
             UiToHostMessage::CloseTab { id: TabId(1) },
             UiToHostMessage::SetSearchEngine {
                 engine: "bing".to_string(),
+            },
+            UiToHostMessage::OpenCommandBar,
+            UiToHostMessage::CloseCommandBar,
+            UiToHostMessage::EdgeTriggerClicked,
+            UiToHostMessage::CloseTopBar,
+            UiToHostMessage::TopBarFocusChanged { focused: false },
+            UiToHostMessage::OpenUrlInNewWindow {
+                url: "https://example.com".to_string(),
+            },
+            UiToHostMessage::CloseContextMenu,
+            UiToHostMessage::CopyToClipboard {
+                text: "secret".to_string(),
+            },
+            UiToHostMessage::ContextEditAction {
+                op: "paste".to_string(),
+            },
+            UiToHostMessage::SaveMediaUrl {
+                url: "https://example.com/a.png".to_string(),
             },
         ];
 

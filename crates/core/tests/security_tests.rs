@@ -397,3 +397,67 @@ fn test_security_v9_installer_path_and_registry_safety() {
     assert!(formatted_cmd.contains("\" --uninstall"));
     assert!(!formatted_cmd.starts_with("C:\\Program Files")); // Must be quoted!
 }
+
+#[test]
+fn test_security_v10_neo_ipc_rejects_unexpected_payload_or_smuggling() {
+    let invalid_neo_msgs = vec![
+        r#"{"action": "OpenCommandBar", "payload": {"cmd": "evil"}}"#,
+        r#"{"action": "EdgeTriggerClicked", "payload": 123}"#,
+        r#"{"action": "RunArbitrarySpotlight", "payload": {}}"#,
+    ];
+
+    for raw in invalid_neo_msgs {
+        let res = serde_json::from_str::<UiToHostMessage>(raw);
+        assert!(
+            res.is_err(),
+            "Unexpected payload or unknown NEO action must fail deserialization: {}",
+            raw
+        );
+    }
+}
+
+#[test]
+fn test_security_v11_theme_css_containment_cap_and_safe_injection() {
+    use evergreen_core::neo::{
+        build_theme_injection_script, load_safe_theme_css, MAX_THEME_CSS_BYTES,
+    };
+
+    let sandbox = std::env::temp_dir().join(format!(
+        "evergreen_neo_theme_sec_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mods_dir = sandbox.join("mods");
+    std::fs::create_dir_all(&mods_dir).unwrap();
+
+    // 1. Valid CSS within size cap loads cleanly and injects via textContent JSON
+    let payload = ":root { --accent: #34d399; } /* </style><script>window.__pwn=1</script> */";
+    std::fs::write(mods_dir.join("theme.css"), payload).unwrap();
+    let loaded = load_safe_theme_css(&sandbox).expect("valid theme.css should load");
+    assert_eq!(loaded, payload);
+    let script = build_theme_injection_script(&loaded).unwrap();
+    assert!(script.contains("s.textContent = "));
+    assert!(!script.contains("innerHTML"));
+
+    // 2. Oversized file (> 256 KiB) must be rejected
+    let oversized = "a".repeat(MAX_THEME_CSS_BYTES + 1);
+    std::fs::write(mods_dir.join("theme.css"), oversized).unwrap();
+    assert!(load_safe_theme_css(&sandbox).is_none());
+
+    // 3. Symlink escaping mods/ directory must be rejected
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(mods_dir.join("theme.css"));
+        let outside = sandbox.join("secret.txt");
+        std::fs::write(&outside, ":root { color: red; }").unwrap();
+        std::os::unix::fs::symlink(&outside, mods_dir.join("theme.css")).unwrap();
+        assert!(
+            load_safe_theme_css(&sandbox).is_none(),
+            "symlink outside mods/ must be rejected"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&sandbox);
+}

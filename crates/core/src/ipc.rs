@@ -131,6 +131,36 @@ pub enum UiToHostMessage {
         host: String,
         url: String,
     },
+    /// Open the centered Spotlight command bar overlay (privileged trigger/UI only)
+    OpenCommandBar,
+    /// Dismiss the centered Spotlight command bar overlay
+    CloseCommandBar,
+    /// User clicked the top gesture handle
+    EdgeTriggerClicked,
+    /// Dismiss the top search + menu bar
+    CloseTopBar,
+    /// Notify host whether the top search input currently holds focus
+    TopBarFocusChanged {
+        focused: bool,
+    },
+    /// Open a target URL in a newly created browser window
+    OpenUrlInNewWindow {
+        url: String,
+    },
+    /// Dismiss the themed right-click context menu overlay
+    CloseContextMenu,
+    /// Write plain text cleanly to the OS clipboard
+    CopyToClipboard {
+        text: String,
+    },
+    /// Invoke a standard editing operation (cut, copy, paste, select_all) in the active tab
+    ContextEditAction {
+        op: String,
+    },
+    /// Save an image or media resource from the active page
+    SaveMediaUrl {
+        url: String,
+    },
 }
 
 /// Security and certificate status for the active origin.
@@ -233,4 +263,8 @@ pub enum HostToUiMessage {
     },
     /// Link preview result
     LinkPreviewReady { url: String, title: String },
+    /// Spotlight command bar visibility update
+    CommandBarStateSync { open: bool },
+    /// Top search + menu bar visibility update
+    TopBarStateSync { open: bool },
 }

@@ -249,6 +249,8 @@ fn test_ipc_serde_host_to_ui_all_variants() {
             url: "https://news.ycombinator.com".to_string(),
             title: "Hacker News".to_string(),
         },
+        HostToUiMessage::CommandBarStateSync { open: true },
+        HostToUiMessage::TopBarStateSync { open: true },
     ];
 
     for msg in variants {
@@ -505,6 +507,19 @@ fn test_portable_mode_detection_and_data_directory() {
         resolve_data_directory(&temp_dir, &[]),
         temp_dir.join("data")
     );
+    let _ = std::fs::remove_dir_all(&data_dir);
+
+    // Non-portable mode resolves isolated evergreen-neo directory (never collides with upstream evergreen-browser)
+    let standard_dir = resolve_data_directory(&temp_dir, &[]);
+    let dir_name = standard_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    assert!(
+        dir_name == "evergreen-neo" || dir_name == "evergreen-neo-data",
+        "Expected isolated evergreen-neo data folder, got {:?}",
+        standard_dir
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
@@ -718,4 +733,452 @@ fn test_settings_update_privacy_persistent_sites() {
     );
     assert!(settings.is_site_persistent("https://gitlab.com"));
     assert!(!settings.is_site_persistent("https://github.com"));
+}
+
+// ============================================================================
+// Evergreen NEO Core State & Edge Geometry Tests (Phase 02)
+// ============================================================================
+
+#[test]
+fn test_neo_hit_test_four_edges_and_interior() {
+    use evergreen_core::neo::{hit_test_edge, EdgeSide, EdgeZoneConfig};
+
+    let cfg = EdgeZoneConfig::default();
+    let (w, h) = (1280.0, 800.0);
+
+    assert_eq!(hit_test_edge(640.0, 4.0, w, h, &cfg), Some(EdgeSide::Top));
+    assert_eq!(
+        hit_test_edge(640.0, 795.0, w, h, &cfg),
+        Some(EdgeSide::Bottom)
+    );
+    assert_eq!(hit_test_edge(3.0, 400.0, w, h, &cfg), Some(EdgeSide::Left));
+    assert_eq!(
+        hit_test_edge(1275.0, 400.0, w, h, &cfg),
+        Some(EdgeSide::Right)
+    );
+    // Center of viewport must not trigger
+    assert_eq!(hit_test_edge(640.0, 400.0, w, h, &cfg), None);
+}
+
+#[test]
+fn test_neo_hit_test_rejects_all_four_corners_and_invalid_bounds() {
+    use evergreen_core::neo::{hit_test_edge, EdgeMask, EdgeSide, EdgeZoneConfig};
+
+    let mut cfg = EdgeZoneConfig {
+        corner_deadzone: 10.0, // Below 32px floor; effective_deadzone() must enforce >= 32px
+        ..EdgeZoneConfig::default()
+    };
+    assert_eq!(cfg.effective_deadzone(), 32.0);
+    let (w, h) = (1280.0, 800.0);
+
+    // All four corners within 32px dead-zone must return None
+    assert_eq!(hit_test_edge(10.0, 4.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(1270.0, 4.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(10.0, 796.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(1270.0, 796.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(4.0, 15.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(1276.0, 785.0, w, h, &cfg), None);
+
+    // Multi-monitor negative/out-of-bounds, NaN, and undersized windows
+    assert_eq!(hit_test_edge(-5.0, 400.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(1280.0, 400.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(f64::NAN, 4.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(f64::INFINITY, 4.0, w, h, &cfg), None);
+    assert_eq!(hit_test_edge(25.0, 4.0, 50.0, 50.0, &cfg), None);
+
+    // Edge mask disabling specific edges
+    cfg.enabled_edges = EdgeMask {
+        top: false,
+        right: true,
+        bottom: false,
+        left: false,
+    };
+    assert_eq!(hit_test_edge(640.0, 4.0, w, h, &cfg), None);
+    assert_eq!(
+        hit_test_edge(1276.0, 400.0, w, h, &cfg),
+        Some(EdgeSide::Right)
+    );
+}
+
+#[test]
+fn test_neo_compute_trigger_bounds_clamps_within_window() {
+    use evergreen_core::neo::{compute_trigger_bounds, EdgeSide, EdgeZoneConfig};
+
+    let cfg = EdgeZoneConfig::default();
+    let (w, h) = (1280.0, 800.0);
+
+    let top = compute_trigger_bounds(EdgeSide::Top, 40.0, 4.0, w, h, &cfg).unwrap();
+    assert_eq!(top.y, cfg.edge_margin);
+    assert!(top.x >= cfg.effective_deadzone());
+
+    let right = compute_trigger_bounds(EdgeSide::Right, 1276.0, 780.0, w, h, &cfg).unwrap();
+    assert_eq!(right.x, w - cfg.edge_margin - cfg.pill_width);
+    assert!(right.y + right.height <= h - cfg.effective_deadzone());
+
+    // Tiny window smaller than pill + margins returns None
+    assert_eq!(
+        compute_trigger_bounds(EdgeSide::Left, 2.0, 10.0, 20.0, 20.0, &cfg),
+        None
+    );
+}
+
+#[test]
+fn test_neo_edge_dwell_tracker_lifecycle_and_guards() {
+    use evergreen_core::neo::{EdgeDwellState, EdgeDwellTracker, EdgeSide, EdgeZoneConfig};
+
+    let cfg = EdgeZoneConfig::default(); // dwell_ms = 120
+    let mut tracker = EdgeDwellTracker::new();
+    let size = (1280.0, 800.0);
+
+    // Entering edge starts Hovering
+    let st = tracker.update(Some((1275.0, 400.0)), size, 1000, true, false, false, &cfg);
+    assert!(matches!(
+        st,
+        EdgeDwellState::Hovering {
+            edge: EdgeSide::Right,
+            entered_at_ms: 1000
+        }
+    ));
+
+    // Before dwell_ms (1100 - 1000 = 100 < 120), remains Hovering
+    let st = tracker.update(Some((1275.0, 400.0)), size, 1100, true, false, false, &cfg);
+    assert!(matches!(st, EdgeDwellState::Hovering { .. }));
+
+    // At >= dwell_ms (1120 - 1000 = 120), becomes Visible
+    let st = tracker.update(Some((1275.0, 400.0)), size, 1120, true, false, false, &cfg);
+    let bounds = match st {
+        EdgeDwellState::Visible { edge, bounds } => {
+            assert_eq!(*edge, EdgeSide::Right);
+            *bounds
+        }
+        other => panic!("Expected Visible state, got {:?}", other),
+    };
+
+    // Moving cursor into pill rect keeps it Visible
+    let st = tracker.update(
+        Some((bounds.x + 5.0, bounds.y + 5.0)),
+        size,
+        1150,
+        true,
+        false,
+        false,
+        &cfg,
+    );
+    assert!(matches!(st, EdgeDwellState::Visible { .. }));
+
+    // Pointer pressed while cursor is inside the visible pill bounds must NOT hide it
+    // (preserves mousedown -> mouseup -> click on trigger_webview)
+    let st = tracker.update(
+        Some((bounds.x + 10.0, bounds.y + 10.0)),
+        size,
+        1155,
+        true,
+        false,
+        true,
+        &cfg,
+    );
+    assert!(matches!(st, EdgeDwellState::Visible { .. }));
+
+    // Pointer pressed outside the pill (e.g., dragging scrollbar) immediately hides it
+    let st = tracker.update(Some((1275.0, 400.0)), size, 1160, true, false, true, &cfg);
+    assert_eq!(*st, EdgeDwellState::Idle);
+
+    // Unfocused or command_bar_open must stay Idle
+    let st = tracker.update(Some((1275.0, 400.0)), size, 1200, false, false, false, &cfg);
+    assert_eq!(*st, EdgeDwellState::Idle);
+    let st = tracker.update(Some((1275.0, 400.0)), size, 1200, true, true, false, &cfg);
+    assert_eq!(*st, EdgeDwellState::Idle);
+}
+
+#[test]
+fn test_neo_filter_tabs_ranking_and_selection_wrap() {
+    use evergreen_core::neo::{filter_tabs, step_selection, NeoOverlayState};
+
+    let mut mgr = TabManager::new();
+    let t1 = mgr.create_tab("https://github.com/ParthAeron/evergreen-browser", 1);
+    mgr.update_title(t1, "Evergreen Browser Repo".to_string());
+    let t2 = mgr.create_tab("https://docs.rs/wry", 2);
+    mgr.update_title(t2, "wry - Rust Docs".to_string());
+    let t3 = mgr.create_tab("https://rust-lang.org", 3);
+    mgr.update_title(t3, "Rust Programming Language".to_string());
+
+    // Empty query preserves tab order
+    assert_eq!(filter_tabs(mgr.tabs(), "   ").len(), 3);
+
+    // Title prefix ("Rust...") ranks ahead of title substring ("wry - Rust Docs")
+    let rust_matches = filter_tabs(mgr.tabs(), "rust");
+    assert_eq!(rust_matches.len(), 2);
+    assert_eq!(rust_matches[0].id, t3);
+    assert_eq!(rust_matches[1].id, t2);
+
+    // Multi-token match across title/url
+    let multi = filter_tabs(mgr.tabs(), "parthaeron repo");
+    assert_eq!(multi.len(), 1);
+    assert_eq!(multi[0].id, t1);
+
+    // No matches
+    assert!(filter_tabs(mgr.tabs(), "nonexistent-xyz").is_empty());
+
+    // Selection wrap-around and empty boundary
+    assert_eq!(step_selection(None, 1, 0), None);
+    assert_eq!(step_selection(None, 1, 3), Some(0));
+    assert_eq!(step_selection(None, -1, 3), Some(2));
+    assert_eq!(step_selection(Some(2), 1, 3), Some(0));
+    assert_eq!(step_selection(Some(0), -1, 3), Some(2));
+
+    // Escape gating (Spotlight + Top Bar)
+    let mut overlays = NeoOverlayState::default();
+    assert!(!overlays.should_capture_escape(false, false, false));
+    overlays.command_bar_open = true;
+    assert!(overlays.should_capture_escape(false, false, false));
+    overlays.command_bar_open = false;
+    overlays.top_bar_open = true;
+    assert!(overlays.should_capture_escape(false, false, false));
+}
+
+#[test]
+fn test_neo_top_gesture_tracker_lifecycle_and_focus_hold() {
+    use evergreen_core::neo::{
+        compute_top_bar_bounds, compute_top_handle_bounds, TopGestureConfig, TopGestureState,
+        TopGestureTracker,
+    };
+
+    let cfg = TopGestureConfig::default(); // confirm_dwell_ms = 160, dismiss_grace_ms = 220
+    let mut tracker = TopGestureTracker::new();
+    let size = (1280.0, 800.0);
+
+    let handle = compute_top_handle_bounds(1280.0, &cfg).unwrap();
+    let bar = compute_top_bar_bounds(1280.0, &cfg);
+    assert_eq!(handle.y, 0.0);
+    assert!((handle.x + handle.width * 0.5 - 640.0).abs() < 0.01);
+    assert!((bar.x + bar.width * 0.5 - 640.0).abs() < 0.01);
+
+    // Cursor in viewport center stays idle
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 400.0)),
+            size,
+            1000,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::HandleIdle
+    );
+
+    // Entering top-center gesture bar immediately highlights (HandleHovering)
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 8.0)),
+            size,
+            1000,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::HandleHovering {
+            entered_at_ms: 1000
+        }
+    );
+
+    // Still before confirm_dwell_ms (1100 - 1000 = 100 < 160)
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 8.0)),
+            size,
+            1100,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::HandleHovering {
+            entered_at_ms: 1000
+        }
+    );
+
+    // Leaving before confirm cancels cleanly back to HandleIdle
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 300.0)),
+            size,
+            1120,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::HandleIdle
+    );
+
+    // Hovering full confirm_dwell_ms expands top search + menu bar
+    tracker.update(
+        Some((640.0, 8.0)),
+        size,
+        2000,
+        true,
+        false,
+        false,
+        false,
+        &cfg,
+    );
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 8.0)),
+            size,
+            2160,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::BarOpen { left_at_ms: None }
+    );
+
+    // Moving cursor away while input is focused keeps bar open
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 500.0)),
+            size,
+            2300,
+            true,
+            false,
+            true,
+            false,
+            &cfg
+        ),
+        TopGestureState::BarOpen { left_at_ms: None }
+    );
+
+    // Unfocused pointer leave starts dismiss grace and collapses after dismiss_grace_ms
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 500.0)),
+            size,
+            2400,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::BarOpen {
+            left_at_ms: Some(2400)
+        }
+    );
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 500.0)),
+            size,
+            2620,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::HandleIdle
+    );
+
+    // Clicking outside immediately dismisses open bar
+    tracker.force_open_bar();
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 500.0)),
+            size,
+            3000,
+            true,
+            false,
+            false,
+            true,
+            &cfg
+        ),
+        TopGestureState::HandleIdle
+    );
+
+    // Spotlight open moves tracker to WaitPointerExit; remains suppressed until cursor leaves handle
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 12.0)),
+            size,
+            3100,
+            true,
+            true,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::WaitPointerExit
+    );
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 12.0)),
+            size,
+            3200,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::WaitPointerExit
+    );
+    assert_eq!(
+        tracker.update(
+            Some((640.0, 100.0)),
+            size,
+            3300,
+            true,
+            false,
+            false,
+            false,
+            &cfg
+        ),
+        TopGestureState::HandleIdle
+    );
+}
+
+#[test]
+fn test_neo_ipc_serde_roundtrip() {
+    let ui_msgs = vec![
+        UiToHostMessage::OpenCommandBar,
+        UiToHostMessage::CloseCommandBar,
+        UiToHostMessage::EdgeTriggerClicked,
+        UiToHostMessage::CloseTopBar,
+        UiToHostMessage::TopBarFocusChanged { focused: true },
+        UiToHostMessage::OpenUrlInNewWindow {
+            url: "https://github.com/ParthAeron/evergreen-browser".to_string(),
+        },
+        UiToHostMessage::CloseContextMenu,
+        UiToHostMessage::CopyToClipboard {
+            text: "https://example.com".to_string(),
+        },
+        UiToHostMessage::ContextEditAction {
+            op: "paste".to_string(),
+        },
+        UiToHostMessage::SaveMediaUrl {
+            url: "https://example.com/logo.png".to_string(),
+        },
+    ];
+    for msg in ui_msgs {
+        let s = serde_json::to_string(&msg).unwrap();
+        let parsed: UiToHostMessage = serde_json::from_str(&s).unwrap();
+        assert_eq!(parsed, msg);
+    }
+
+    for host_msg in [
+        HostToUiMessage::CommandBarStateSync { open: true },
+        HostToUiMessage::TopBarStateSync { open: true },
+    ] {
+        let s = serde_json::to_string(&host_msg).unwrap();
+        let parsed: HostToUiMessage = serde_json::from_str(&s).unwrap();
+        assert_eq!(parsed, host_msg);
+    }
 }

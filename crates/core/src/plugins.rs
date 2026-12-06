@@ -1,4 +1,4 @@
-//! Pluggable Feature Architecture for Evergreen Browser.
+//! Pluggable Feature Architecture for Evergreen Neo.
 //!
 //! Provides the [`BrowserPlugin`] trait and [`PluginRegistry`] to allow both
 //! built-in feature modules (Find-in-Page, Downloads, Link Preview, Tab Gestures, Zoom, Permissions)

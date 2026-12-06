@@ -1,4 +1,4 @@
-//! Window configuration and helper utilities for Evergreen Browser.
+//! Window configuration and helper utilities for Evergreen Neo.
 
 use winit::dpi::LogicalSize;
 use winit::window::{Icon, WindowAttributes};
@@ -9,7 +9,7 @@ pub const APP_ICON_RGBA: &[u8] = include_bytes!("../ui/icon_64.rgba");
 
 pub fn default_window_attributes() -> WindowAttributes {
     let mut attrs = winit::window::Window::default_attributes()
-        .with_title("Evergreen Browser")
+        .with_title("Evergreen Neo")
         .with_inner_size(LogicalSize::new(
             DEFAULT_WINDOW_WIDTH,
             DEFAULT_WINDOW_HEIGHT,

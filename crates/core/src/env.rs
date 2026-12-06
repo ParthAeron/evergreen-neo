@@ -20,7 +20,7 @@ pub fn is_portable_mode(exe_dir: &Path, args: &[String]) -> bool {
 
 /// Resolves the storage root for settings, cache, and profile data.
 /// Returns `exe_dir.join("data")` or `exe_dir.join("user_data")` in portable mode,
-/// or `%APPDATA%\evergreen-browser` in standard mode.
+/// or `%APPDATA%\evergreen-neo` in standard mode.
 pub fn resolve_data_directory(exe_dir: &Path, args: &[String]) -> PathBuf {
     if is_portable_mode(exe_dir, args) {
         if exe_dir.join("data").is_dir() {
@@ -29,9 +29,9 @@ pub fn resolve_data_directory(exe_dir: &Path, args: &[String]) -> PathBuf {
             exe_dir.join("user_data")
         }
     } else if let Ok(appdata) = std::env::var("APPDATA") {
-        PathBuf::from(appdata).join("evergreen-browser")
+        PathBuf::from(appdata).join("evergreen-neo")
     } else {
-        exe_dir.join("evergreen-browser-data")
+        exe_dir.join("evergreen-neo-data")
     }
 }
 

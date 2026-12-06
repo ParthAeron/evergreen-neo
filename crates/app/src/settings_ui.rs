@@ -1,4 +1,4 @@
-//! Internal Settings Tab for Evergreen Browser
+//! Internal Settings Tab for Evergreen Neo
 //! Styled in Direction 01 — Fluent Desktop (WinUI 3 / Edge Dev minimal).
 
 pub const LOGO_BASE64: &str = include_str!("../ui/logo.b64");
@@ -8,21 +8,21 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Settings - Evergreen</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239595a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z'/%3E%3C/svg%3E">
+  <title>Settings - Evergreen Neo</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239a9aa3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z'/%3E%3C/svg%3E">
   <style>
     :root {
       color-scheme: dark;
-      --bg-surface: #181820;
-      --bg-card: rgba(255, 255, 255, 0.035);
-      --bg-card-hover: rgba(255, 255, 255, 0.05);
+      --bg-surface: #08080a;
+      --bg-card: rgba(255, 255, 255, 0.028);
+      --bg-card-hover: rgba(255, 255, 255, 0.045);
       --border-card: rgba(255, 255, 255, 0.07);
-      --border-separator: rgba(255, 255, 255, 0.05);
-      --text-main: #f0f0f5;
-      --text-muted: #9595a8;
-      --accent-blue: #4e8cff;
-      --accent-blue-hover: #3d7ae8;
-      --accent-green: #34d399;
+      --border-separator: rgba(255, 255, 255, 0.045);
+      --text-main: #f4f4f6;
+      --text-muted: #84848e;
+      --accent-blue: #a3e635;
+      --accent-blue-hover: #84cc16;
+      --accent-green: #a3e635;
       --accent-danger: #ef4444;
       --font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     }
@@ -131,21 +131,21 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
 
     .val-badge.active {
       color: var(--accent-green);
-      border-color: rgba(52, 211, 153, 0.3);
-      background: rgba(52, 211, 153, 0.08);
+      border-color: rgba(163, 230, 53, 0.30);
+      background: rgba(163, 230, 53, 0.10);
       font-weight: 500;
     }
 
     /* Buttons */
     .btn {
       background: var(--accent-blue);
-      color: #fff;
+      color: #0b0b0d;
       border: none;
       border-radius: 8px;
       padding: 7px 16px;
       font-size: 13px;
       font-family: inherit;
-      font-weight: 500;
+      font-weight: 600;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -183,14 +183,14 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
     }
 
     .status-banner.info {
-      background: rgba(78, 140, 255, 0.12);
-      border: 1px solid rgba(78, 140, 255, 0.3);
-      color: #93c5fd;
+      background: rgba(163, 230, 53, 0.10);
+      border: 1px solid rgba(163, 230, 53, 0.28);
+      color: #d9f99d;
     }
 
     .select-box {
       background: rgba(255, 255, 255, 0.08);
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-card);
       color: var(--text-main);
       padding: 6px 14px;
       border-radius: 8px;
@@ -201,7 +201,7 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
     }
 
     .select-box option {
-      background: #1e1e28;
+      background: #18181b;
       color: var(--text-main);
     }
 
@@ -251,6 +251,7 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
 
     input:checked + .slider:before {
       transform: translateX(18px);
+      background-color: #0b0b0d;
     }
 
     /* Persistent Site Whitelist */
@@ -281,8 +282,8 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
     }
 
     .text-input:focus {
-      border-color: var(--accent-blue);
-      background: rgba(255, 255, 255, 0.09);
+      border-color: rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.07);
     }
 
     .text-input::placeholder {
@@ -300,9 +301,9 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      background: rgba(52, 211, 153, 0.12);
-      border: 1px solid rgba(52, 211, 153, 0.28);
-      color: #34d399;
+      background: rgba(163, 230, 53, 0.11);
+      border: 1px solid rgba(163, 230, 53, 0.28);
+      color: #a3e635;
       font-size: 12.5px;
       font-weight: 500;
       padding: 4px 10px;
@@ -669,6 +670,19 @@ pub const SETTINGS_TEMPLATE: &str = r#"<!DOCTYPE html>
         </div>
         <div id="persistentSitesList" class="chips-container">
           {{PERSISTENT_SITES_CHIPS}}
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title">About</div>
+    <div class="card">
+      <div class="row">
+        <div class="row-info">
+          <span class="row-label">Evergreen Neo</span>
+          <span class="row-desc">Chromeless Spotlight-first browser built on the OS-maintained Microsoft Edge WebView2 Evergreen Runtime</span>
+        </div>
+        <div class="row-action">
+          <span class="val-badge">MIT / Apache-2.0</span>
         </div>
       </div>
     </div>

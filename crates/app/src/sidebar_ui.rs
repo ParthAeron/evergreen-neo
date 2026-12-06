@@ -1,6 +1,6 @@
-//! Sidebar / Side-Panel UI for Evergreen Browser
-//! Provides modern WinUI 3 Fluent slide-out panel for both:
-//! 1) 3-Dot Browser Menu (New Tab, New Window, DevTools, Settings)
+//! Sidebar / Side-Panel UI for Evergreen Neo
+//! Spotlight-matched obsidian panel for:
+//! 1) Neo Browser Menu (New Tab, New Window, DevTools, Settings)
 //! 2) Site Information & Certificate Inspector (HTTPS status, encryption, ephemeral storage)
 
 use std::sync::LazyLock;
@@ -12,21 +12,20 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Evergreen Panel</title>
+  <title>Evergreen Neo Panel</title>
   <link rel="icon" type="image/png" href="data:image/png;base64,{{LOGO_BASE64}}">
   <style>
     :root {
       color-scheme: dark;
-      --bg-panel: #1e1e26;
-      --bg-card: #272733;
-      --bg-card-hover: #313142;
-      --border-subtle: rgba(255, 255, 255, 0.08);
-      --border-focus: #4e8cff;
-      --text-main: #f3f3f8;
-      --text-muted: #9595a6;
-      --accent-green: #34d399;
+      --bg-panel: #0a0a0c;
+      --bg-card: #101014;
+      --bg-row-hover: #18181c;
+      --border-subtle: rgba(255, 255, 255, 0.075);
+      --border-focus: rgba(255, 255, 255, 0.20);
+      --text-main: #f4f4f6;
+      --text-muted: #84848e;
+      --accent-green: #a3e635;
       --accent-amber: #f59e0b;
-      --accent-blue: #4e8cff;
       --danger-color: #ef4444;
       --font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     }
@@ -48,13 +47,53 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       flex-direction: column;
       border-left: 1px solid var(--border-subtle);
       overflow-y: auto;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+      animation: panelSlideIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes panelSlideIn {
+      from {
+        opacity: 0;
+        transform: translateX(12px);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    body::-webkit-scrollbar,
+    #sidebarDownloadsList::-webkit-scrollbar {
+      width: 9px;
+      background: transparent;
+    }
+    body::-webkit-scrollbar-button,
+    #sidebarDownloadsList::-webkit-scrollbar-button {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+    body::-webkit-scrollbar-track,
+    #sidebarDownloadsList::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    body::-webkit-scrollbar-thumb,
+    #sidebarDownloadsList::-webkit-scrollbar-thumb {
+      background: rgba(12, 12, 15, 0.9);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+    }
+    body::-webkit-scrollbar-thumb:hover,
+    #sidebarDownloadsList::-webkit-scrollbar-thumb:hover {
+      background: rgba(6, 6, 8, 0.96);
+      background-clip: padding-box;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
     }
 
     svg {
       stroke: currentColor;
-      stroke-width: 2;
+      stroke-width: 1.75;
       stroke-linecap: round;
       stroke-linejoin: round;
       fill: none;
@@ -63,13 +102,13 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
 
     /* Panel Header */
     .panel-header {
-      height: 52px;
+      height: 50px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 16px;
+      padding: 0 14px;
       border-bottom: 1px solid var(--border-subtle);
-      background: rgba(30, 30, 38, 0.95);
+      background: rgba(10, 10, 12, 0.96);
       position: sticky;
       top: 0;
       z-index: 10;
@@ -78,19 +117,19 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
     .header-title-group {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
     }
 
     .header-icon {
-      width: 20px;
-      height: 20px;
-      color: var(--accent-blue);
+      width: 16px;
+      height: 16px;
+      color: var(--accent-green);
     }
 
     .header-title {
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
-      letter-spacing: -0.2px;
+      letter-spacing: -0.01em;
     }
 
     .btn-close {
@@ -100,116 +139,162 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       align-items: center;
       justify-content: center;
       background: transparent;
-      border: none;
+      border: 1px solid transparent;
       color: var(--text-muted);
-      border-radius: 6px;
+      border-radius: 8px;
       cursor: pointer;
-      transition: background 0.1s ease, color 0.1s ease;
+      transition: background 100ms ease, color 100ms ease, transform 90ms ease;
     }
 
     .btn-close:hover {
-      background: rgba(255, 255, 255, 0.1);
+      background: var(--bg-row-hover);
       color: var(--text-main);
     }
 
-    .btn-close svg {
-      width: 16px;
-      height: 16px;
+    .btn-close:active {
+      transform: scale(0.92);
     }
 
-    /* Mode Navigation Tabs */
+    .btn-close svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    /* Segmented Mode Switcher matching Spotlight */
     .mode-nav {
       display: flex;
-      padding: 8px 16px 0;
-      gap: 6px;
-      border-bottom: 1px solid var(--border-subtle);
+      margin: 12px 14px 0;
+      padding: 3px;
+      gap: 3px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
     }
 
     .mode-tab {
-      padding: 6px 12px;
-      font-size: 12px;
+      flex: 1;
+      padding: 6px 8px;
+      font-size: 11.5px;
       font-weight: 500;
       color: var(--text-muted);
       background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
+      border: 1px solid transparent;
+      border-radius: 7px;
       cursor: pointer;
-      transition: color 0.1s ease, border-color 0.1s ease;
+      position: relative;
+      transition:
+        color 110ms ease,
+        background 110ms ease,
+        border-color 110ms ease;
     }
 
     .mode-tab.active {
       color: var(--text-main);
-      border-bottom-color: var(--accent-blue);
+      background: var(--bg-row-hover);
+      border-color: rgba(255, 255, 255, 0.10);
     }
 
     .mode-tab:hover:not(.active) {
       color: var(--text-main);
+      background: rgba(255, 255, 255, 0.04);
     }
 
     /* Content Area */
     .panel-content {
-      padding: 16px;
+      padding: 12px 14px 16px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
       flex: 1;
     }
 
     .view-section {
       display: none;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
 
     .view-section.active {
       display: flex;
+      animation: viewIn 120ms cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    /* Card Containers */
+    @keyframes viewIn {
+      from {
+        opacity: 0;
+        transform: translateY(4px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* Spotlight-style Card Containers */
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border-subtle);
-      border-radius: 8px;
-      padding: 12px 14px;
+      border-radius: 12px;
+      padding: 12px;
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
 
+    .card.action-list {
+      padding: 6px;
+      gap: 2px;
+    }
+
     .card-title {
       font-size: 11px;
       text-transform: uppercase;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.05em;
       color: var(--text-muted);
       font-weight: 600;
     }
 
-    /* Action List Items (Menu Mode) */
-    .action-list {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
+    /* Spotlight-style Action Rows */
     .action-item {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 9px 12px;
-      border-radius: 6px;
+      gap: 10px;
+      padding: 8px 10px 8px 12px;
+      border-radius: 9px;
+      border: 1px solid transparent;
       color: var(--text-main);
       cursor: pointer;
-      transition: background 0.12s ease;
+      position: relative;
+      transition: background 95ms ease, border-color 95ms ease;
+    }
+
+    .action-item::before {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: 9px;
+      bottom: 9px;
+      width: 2.5px;
+      border-radius: 999px;
+      background: var(--accent-green);
+      opacity: 0;
+      transition: opacity 95ms ease;
     }
 
     .action-item:hover {
-      background: var(--bg-card-hover);
+      background: var(--bg-row-hover);
+      border-color: rgba(255, 255, 255, 0.10);
+    }
+
+    .action-item:hover::before {
+      opacity: 1;
     }
 
     .action-item svg {
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       color: var(--text-muted);
+      transition: color 95ms ease;
     }
 
     .action-item:hover svg {
@@ -219,92 +304,103 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
     .action-label {
       flex: 1;
       font-size: 13px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
     }
 
     .action-shortcut {
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 5px;
+      padding: 1px 6px;
     }
 
     .action-divider {
       height: 1px;
       background: var(--border-subtle);
-      margin: 4px 0;
+      margin: 4px 6px;
     }
 
     .zoom-action-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 6px 12px;
+      padding: 6px 10px 6px 12px;
       height: 36px;
     }
 
     .zoom-controls {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
     }
 
     .zoom-btn {
-      width: 24px;
-      height: 24px;
+      width: 26px;
+      height: 26px;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: var(--bg-card);
+      background: rgba(255, 255, 255, 0.04);
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
+      border-radius: 7px;
       color: var(--text-main);
       cursor: pointer;
       font-size: 13px;
-      font-weight: 600;
-      transition: background 0.1s ease;
+      font-weight: 500;
+      transition: background 95ms ease, border-color 95ms ease;
     }
 
     .zoom-btn:hover {
-      background: var(--bg-card-hover);
+      background: var(--bg-row-hover);
+      border-color: var(--border-focus);
     }
 
     .zoom-val {
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 500;
       color: var(--text-muted);
-      min-width: 38px;
+      min-width: 40px;
       text-align: center;
       cursor: pointer;
-      padding: 2px 4px;
-      border-radius: 4px;
-      transition: background 0.1s ease, color 0.1s ease;
+      padding: 3px 5px;
+      border-radius: 6px;
+      transition: background 95ms ease, color 95ms ease;
     }
 
     .zoom-val:hover {
-      background: var(--bg-card-hover);
+      background: var(--bg-row-hover);
       color: var(--text-main);
     }
 
     /* Security Status Banner */
     .security-status-card {
-      padding: 14px;
-      border-radius: 8px;
+      padding: 13px 14px;
+      border-radius: 12px;
       display: flex;
       flex-direction: column;
       gap: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      position: relative;
+      overflow: hidden;
     }
 
-    .security-status-card.secure {
-      background: rgba(52, 211, 153, 0.1);
-      border: 1px solid rgba(52, 211, 153, 0.25);
+    .security-status-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 10px;
+      bottom: 10px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--accent-green);
     }
 
-    .security-status-card.insecure {
-      background: rgba(245, 158, 11, 0.1);
-      border: 1px solid rgba(245, 158, 11, 0.25);
-    }
-
-    .security-status-card.internal {
-      background: rgba(78, 140, 255, 0.1);
-      border: 1px solid rgba(78, 140, 255, 0.25);
+    .security-status-card.insecure::before {
+      background: var(--accent-amber);
     }
 
     .status-badge-row {
@@ -313,16 +409,21 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       gap: 8px;
       font-weight: 600;
       font-size: 13px;
+      color: var(--text-main);
     }
 
-    .security-status-card.secure .status-badge-row { color: var(--accent-green); }
-    .security-status-card.insecure .status-badge-row { color: var(--accent-amber); }
-    .security-status-card.internal .status-badge-row { color: var(--accent-blue); }
+    .security-status-card.secure .status-badge-row svg,
+    .security-status-card.internal .status-badge-row svg {
+      color: var(--accent-green);
+    }
+    .security-status-card.insecure .status-badge-row svg {
+      color: var(--accent-amber);
+    }
 
     .status-desc {
       font-size: 12px;
       color: var(--text-muted);
-      line-height: 1.4;
+      line-height: 1.45;
     }
 
     /* Property Row */
@@ -330,7 +431,7 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 4px 0;
+      padding: 3px 0;
       font-size: 12px;
     }
 
@@ -350,11 +451,11 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
 
     .btn-cert-details {
       width: 100%;
-      margin-top: 10px;
+      margin-top: 8px;
       padding: 8px 12px;
-      background: var(--bg-card-hover);
+      background: var(--bg-row-hover);
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
+      border-radius: 9px;
       color: var(--text-main);
       font-size: 12px;
       font-family: inherit;
@@ -364,11 +465,11 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       justify-content: center;
       gap: 8px;
       cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+      transition: background 110ms ease, border-color 110ms ease, transform 90ms ease;
     }
 
     .btn-cert-details:hover {
-      background: rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.10);
       border-color: var(--border-focus);
     }
 
@@ -381,14 +482,18 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      background: rgba(52, 211, 153, 0.1);
-      border: 1px solid rgba(52, 211, 153, 0.25);
-      color: var(--accent-green);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-main);
       font-size: 11px;
       font-weight: 500;
       padding: 4px 10px;
-      border-radius: 12px;
+      border-radius: 999px;
       width: fit-content;
+    }
+
+    .privacy-pill svg {
+      color: var(--accent-green);
     }
   </style>
 </head>
@@ -397,11 +502,11 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
   <div class="panel-header">
     <div class="header-title-group">
       <svg class="header-icon" id="panelHeaderIcon" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="1.5"/>
-        <circle cx="12" cy="5" r="1.5"/>
-        <circle cx="12" cy="19" r="1.5"/>
+        <line x1="4" y1="7" x2="20" y2="7"/>
+        <line x1="4" y1="12" x2="20" y2="12"/>
+        <line x1="4" y1="17" x2="20" y2="17"/>
       </svg>
-      <span class="header-title" id="panelHeaderTitle">Evergreen Menu</span>
+      <span class="header-title" id="panelHeaderTitle">Evergreen Neo Menu</span>
     </div>
     <button class="btn-close" onclick="sendAction('CloseSidebar')" title="Close panel" aria-label="Close">
       <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
@@ -410,8 +515,8 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
 
   <!-- Mode Switcher Tabs -->
   <div class="mode-nav">
-    <button class="mode-tab active" id="tabMenu" onclick="switchMode('menu')">Browser Menu</button>
-    <button class="mode-tab" id="tabSecurity" onclick="switchMode('security')">Site Information</button>
+    <button class="mode-tab active" id="tabMenu" onclick="switchMode('menu')">Menu</button>
+    <button class="mode-tab" id="tabSecurity" onclick="switchMode('security')">Security</button>
     <button class="mode-tab" id="tabDownloads" onclick="switchMode('downloads')">Downloads</button>
   </div>
 
@@ -639,8 +744,8 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
       } else {
         if (tabMenu) tabMenu.classList.add('active');
         if (viewMenu) viewMenu.classList.add('active');
-        title.textContent = 'Evergreen Menu';
-        icon.innerHTML = '<circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="19" r="1.5"/>';
+        title.textContent = 'Evergreen Neo Menu';
+        icon.innerHTML = '<line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>';
       }
     }
 
@@ -743,7 +848,7 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
           banner.classList.add('internal');
           icon.innerHTML = '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>';
           title.textContent = 'Secure Sandbox Surface';
-          desc.textContent = 'This is a local, sandboxed Evergreen Browser system surface.';
+          desc.textContent = 'This is a local, sandboxed Evergreen Neo system surface.';
         } else if (sec.is_secure) {
           banner.classList.add('secure');
           icon.innerHTML = '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';

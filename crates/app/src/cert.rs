@@ -49,7 +49,7 @@ impl CertificateCache {
                 protocol: "Evergreen Sandboxed Process".to_string(),
                 certificate_status: "Verified (Internal Security Surface)".to_string(),
                 cipher: "Volatile RAM Isolation".to_string(),
-                subject: "CN=Evergreen Browser Local Sandbox".to_string(),
+                subject: "CN=Evergreen Neo Local Sandbox".to_string(),
                 issuer: "Evergreen Kernel Security Controller".to_string(),
                 valid_from: "Active Session".to_string(),
                 valid_to: "Exit / Process Termination".to_string(),

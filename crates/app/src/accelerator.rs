@@ -3,10 +3,24 @@
 //! before child webview HWNDs consume them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use winit::event_loop::EventLoopProxy;
 use wry::WebView;
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuPayload {
+    pub window_id: winit::window::WindowId,
+    pub tab_id: evergreen_core::tabs::TabId,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub page_uri: String,
+    pub link_uri: Option<String>,
+    pub source_uri: Option<String>,
+    pub selection_text: Option<String>,
+    pub is_editable: bool,
+    pub target_kind: String,
+}
 
 #[cfg(target_os = "windows")]
 pub struct ActivePermission {
@@ -78,17 +92,174 @@ pub fn focus_webview(wv: &WebView) {
     let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
 }
 
+#[cfg(target_os = "windows")]
+pub fn bring_webview_to_top(wv: &WebView, activate: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    use wry::WebViewExtWindows;
+
+    let hwnd = wv.hwnd();
+    let mut flags = SWP_NOMOVE | SWP_NOSIZE;
+    if !activate {
+        flags |= SWP_NOACTIVATE;
+    }
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn query_window_cursor_state(window: &winit::window::Window) -> Option<(f64, f64, bool)> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, IsIconic};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::Win32(win32_handle) = handle.as_raw() else {
+        return None;
+    };
+    let hwnd = HWND(win32_handle.hwnd.get() as _);
+
+    unsafe {
+        if GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return None;
+        }
+        if !ScreenToClient(hwnd, &mut pt).as_bool() {
+            return None;
+        }
+        let left_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) & -32768) != 0;
+        let right_down = (GetAsyncKeyState(VK_RBUTTON.0 as i32) & -32768) != 0;
+        let scale = window.scale_factor().max(0.5);
+        Some((
+            pt.x as f64 / scale,
+            pt.y as f64 / scale,
+            left_down || right_down,
+        ))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn query_window_cursor_state(_window: &winit::window::Window) -> Option<(f64, f64, bool)> {
+    None
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn wake_webview(_wv: &WebView) {}
 
 #[cfg(not(target_os = "windows"))]
 pub fn focus_webview(_wv: &WebView) {}
 
+#[cfg(not(target_os = "windows"))]
+pub fn bring_webview_to_top(_wv: &WebView, _activate: bool) {}
+
+#[cfg(target_os = "windows")]
+pub fn disable_default_context_menu(wv: &WebView) {
+    use wry::WebViewExtWindows;
+
+    let controller = wv.controller();
+    if let Ok(core) = unsafe { controller.CoreWebView2() } {
+        if let Ok(settings) = unsafe { core.Settings() } {
+            let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn disable_default_context_menu(_wv: &WebView) {}
+
+#[cfg(target_os = "windows")]
+pub fn copy_text_to_clipboard(text: &str) -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    const CF_UNICODETEXT_FMT: u32 = 13;
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = utf16.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr as *mut u16, utf16.len());
+        let _ = GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT_FMT, Some(HANDLE(hmem.0))).is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn copy_text_to_clipboard(_text: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn trigger_shortcut_ctrl_key(vk: u16) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        VK_CONTROL,
+    };
+
+    let make_key = |code: VIRTUAL_KEY, up: bool| -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: code,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+
+    let key_vk = VIRTUAL_KEY(vk);
+    let inputs = [
+        make_key(VK_CONTROL, false),
+        make_key(key_vk, false),
+        make_key(key_vk, true),
+        make_key(VK_CONTROL, true),
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn trigger_shortcut_ctrl_key(_vk: u16) {}
+
 #[cfg(target_os = "windows")]
 pub fn attach_accelerator_keys(
     webview: &WebView,
     window_id: winit::window::WindowId,
     proxy: EventLoopProxy<crate::BrowserEvent>,
+    escape_capture: Arc<AtomicBool>,
 ) {
     use webview2_com::AcceleratorKeyPressedEventHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -274,9 +445,11 @@ pub fn attach_accelerator_keys(
                                 handled = true;
                             }
                             0x1B => {
-                                // Escape
-                                shortcut = Some("Escape");
-                                handled = true;
+                                // Escape: only intercept when a browser-owned overlay is active
+                                if escape_capture.load(Ordering::Acquire) {
+                                    shortcut = Some("Escape");
+                                    handled = true;
+                                }
                             }
                             _ => {}
                         }
@@ -721,6 +894,113 @@ pub fn attach_navigation_events(
             let mut token_dl = Default::default();
             let _ = unsafe { core4.add_DownloadStarting(&dl_handler, &mut token_dl) };
         }
+
+        // 8. Custom Obsidian Context Menu (suppress stock Edge Win32 popup)
+        if let Ok(core11) =
+            core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_11>()
+        {
+            let proxy_ctx = proxy.clone();
+            let ctx_handler = webview2_com::ContextMenuRequestedEventHandler::create(Box::new(
+                move |_sender, args| {
+                    if let Some(args) = args {
+                        let _ = unsafe { args.SetHandled(true) };
+
+                        let mut pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+                        let _ = unsafe { args.Location(&mut pt) };
+
+                        let mut page_uri = String::new();
+                        let mut link_uri = None;
+                        let mut source_uri = None;
+                        let mut selection_text = None;
+                        let mut is_editable = false;
+                        let mut target_kind = "page".to_string();
+
+                        if let Ok(target) = unsafe { args.ContextMenuTarget() } {
+                            let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND(0);
+                            if unsafe { target.Kind(&mut kind) }.is_ok() {
+                                target_kind = match kind.0 {
+                                    1 => "image",
+                                    2 => "text",
+                                    3 => "audio",
+                                    4 => "video",
+                                    _ => "page",
+                                }
+                                .to_string();
+                            }
+
+                            let mut editable = windows::core::BOOL(0);
+                            if unsafe { target.IsEditable(&mut editable) }.is_ok() {
+                                is_editable = editable.as_bool();
+                            }
+
+                            let mut pwstr = windows::core::PWSTR::null();
+                            if unsafe { target.PageUri(&mut pwstr) }.is_ok() && !pwstr.is_null() {
+                                page_uri = unsafe { pwstr.to_string() }.unwrap_or_default();
+                            }
+
+                            let mut has_link = windows::core::BOOL(0);
+                            if unsafe { target.HasLinkUri(&mut has_link) }.is_ok()
+                                && has_link.as_bool()
+                            {
+                                let mut lp = windows::core::PWSTR::null();
+                                if unsafe { target.LinkUri(&mut lp) }.is_ok() && !lp.is_null() {
+                                    let s = unsafe { lp.to_string() }.unwrap_or_default();
+                                    if !s.is_empty() {
+                                        link_uri = Some(s);
+                                    }
+                                }
+                            }
+
+                            let mut has_src = windows::core::BOOL(0);
+                            if unsafe { target.HasSourceUri(&mut has_src) }.is_ok()
+                                && has_src.as_bool()
+                            {
+                                let mut sp = windows::core::PWSTR::null();
+                                if unsafe { target.SourceUri(&mut sp) }.is_ok() && !sp.is_null() {
+                                    let s = unsafe { sp.to_string() }.unwrap_or_default();
+                                    if !s.is_empty() {
+                                        source_uri = Some(s);
+                                    }
+                                }
+                            }
+
+                            let mut has_sel = windows::core::BOOL(0);
+                            if unsafe { target.HasSelection(&mut has_sel) }.is_ok()
+                                && has_sel.as_bool()
+                            {
+                                let mut selp = windows::core::PWSTR::null();
+                                if unsafe { target.SelectionText(&mut selp) }.is_ok()
+                                    && !selp.is_null()
+                                {
+                                    let s = unsafe { selp.to_string() }.unwrap_or_default();
+                                    if !s.trim().is_empty() {
+                                        selection_text = Some(s);
+                                    }
+                                }
+                            }
+                        }
+
+                        let _ = proxy_ctx.send_event(crate::BrowserEvent::ContextMenuRequested(
+                            ContextMenuPayload {
+                                window_id,
+                                tab_id,
+                                loc_x: pt.x,
+                                loc_y: pt.y,
+                                page_uri,
+                                link_uri,
+                                source_uri,
+                                selection_text,
+                                is_editable,
+                                target_kind,
+                            },
+                        ));
+                    }
+                    Ok(())
+                },
+            ));
+            let mut token_ctx = Default::default();
+            let _ = unsafe { core11.add_ContextMenuRequested(&ctx_handler, &mut token_ctx) };
+        }
     }
 }
 
@@ -762,6 +1042,7 @@ pub fn attach_accelerator_keys(
     _webview: &WebView,
     _window_id: winit::window::WindowId,
     _proxy: EventLoopProxy<crate::BrowserEvent>,
+    _escape_capture: Arc<AtomicBool>,
 ) {
 }
 

@@ -1,4 +1,4 @@
-//! Engine-agnostic core logic and data structures for Evergreen Browser.
+//! Engine-agnostic core logic and data structures for Evergreen Neo.
 //!
 //! This crate contains settings management, tab state modeling, typed IPC protocol
 //! definitions, environment detection routines, and the [`EngineHost`] trait that decouples
@@ -7,6 +7,7 @@
 pub mod engine;
 pub mod env;
 pub mod ipc;
+pub mod neo;
 pub mod plugins;
 pub mod settings;
 pub mod tabs;

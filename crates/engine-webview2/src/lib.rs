@@ -1,4 +1,4 @@
-//! WebView2 adapter for Evergreen Browser.
+//! WebView2 adapter for Evergreen Neo.
 //!
 //! This crate contains the concrete implementation of [`evergreen_core::engine::EngineHost`]
 //! using `wry` and the Microsoft WebView2 COM API.

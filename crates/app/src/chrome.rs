@@ -4,7 +4,12 @@ use wry::dpi::{LogicalPosition, LogicalSize, Position, Size};
 use wry::Rect;
 
 pub const RAW_CHROME_HTML: &str = include_str!("../ui/index.html");
+pub const RAW_TRIGGER_HTML: &str = include_str!("../ui/trigger.html");
 pub const LOGO_BASE64: &str = include_str!("../ui/logo.b64");
+
+pub fn get_trigger_html() -> &'static str {
+    RAW_TRIGGER_HTML
+}
 
 pub fn get_chrome_html(search_engine: &str) -> String {
     let display_name = match search_engine.to_lowercase().as_str() {
@@ -19,7 +24,7 @@ pub fn get_chrome_html(search_engine: &str) -> String {
         .replace("{{SEARCH_ENGINE_NAME}}", display_name)
 }
 
-pub const CHROME_HEIGHT: f64 = 76.0;
+pub const CHROME_HEIGHT: f64 = 26.0;
 
 /// Create logical bounds for child webviews
 pub fn create_bounds(x: f64, y: f64, width: f64, height: f64) -> Rect {

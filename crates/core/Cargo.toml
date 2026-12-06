@@ -2,8 +2,8 @@
 name = "evergreen-core"
 version = "0.1.0"
 edition = "2021"
-authors = ["Evergreen Browser Contributors"]
-description = "Engine-agnostic core logic and interfaces for Evergreen Browser"
+authors = ["Evergreen Neo Contributors"]
+description = "Engine-agnostic core logic and interfaces for Evergreen Neo"
 license = "MIT OR Apache-2.0"
 
 [dependencies]

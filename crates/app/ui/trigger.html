@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Evergreen Neo Navigation Strip</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --strip-bg: #08080a;
+      --strip-border: rgba(255, 255, 255, 0.055);
+      --pill-idle: rgba(255, 255, 255, 0.20);
+      --pill-active: rgba(255, 255, 255, 0.78);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      background: var(--strip-bg);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-bottom: 1px solid var(--strip-border);
+    }
+
+    /* Dedicated generous centered gesture handle hit target inside 26px top strip */
+    .gesture-hit-area {
+      width: 220px;
+      height: 100%;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      outline: none;
+    }
+
+    .gesture-pill {
+      width: 112px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--pill-idle);
+      transition:
+        width 120ms cubic-bezier(0.16, 1, 0.3, 1),
+        height 120ms cubic-bezier(0.16, 1, 0.3, 1),
+        background 120ms ease;
+    }
+
+    body.highlighted .gesture-pill,
+    .gesture-hit-area:hover .gesture-pill {
+      width: 132px;
+      height: 5px;
+      background: var(--pill-active);
+    }
+
+    .gesture-hit-area:active .gesture-pill {
+      width: 120px;
+    }
+  </style>
+</head>
+<body>
+  <button
+    id="topGestureBtn"
+    class="gesture-hit-area"
+    type="button"
+    title="Hover or click to open menu (Ctrl+K)"
+    aria-label="Open Evergreen Neo Menu"
+  >
+    <span class="gesture-pill" id="topGesturePill" aria-hidden="true"></span>
+  </button>
+
+  <script>
+    window.__setGestureHighlight = function(active) {
+      document.body.classList.toggle('highlighted', Boolean(active));
+    };
+
+    function emitTriggerClick() {
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({ action: 'EdgeTriggerClicked' }));
+      }
+    }
+
+    document.getElementById('topGestureBtn').addEventListener('click', emitTriggerClick);
+  </script>
+</body>
+</html>
