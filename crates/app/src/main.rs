@@ -800,6 +800,28 @@ fn validate_cert_bypass(host: &str, url: &str) -> Result<String, &'static str> {
     }
 }
 
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_data_uri_fragment(html: &str) -> String {
+    html.replace('%', "%25")
+        .replace('#', "%23")
+        .replace('\n', "%0A")
+        .replace('\r', "")
+}
+
 /// Resolve a caller-supplied tab URL through the same scheme validator used by the
 /// address bar. Anything that fails validation falls back to the new tab page.
 fn resolve_tab_url(raw: Option<String>, search_template: &str) -> String {
@@ -1163,16 +1185,20 @@ impl BrowserApp {
                     win_ctx.escape_capture.clone(),
                 );
                 accelerator::disable_default_context_menu(&chrome_wv);
-                let version_script = format!(
-                    "if (window.__syncEngineInfo) {{ window.__syncEngineInfo('{}'); }}",
-                    self.runtime_version
-                );
-                let _ = chrome_wv.evaluate_script(&version_script);
-                let engine_script = format!(
-                    "if (window.__syncSearchEngine) {{ window.__syncSearchEngine('{}'); }}",
-                    self.settings.search_engine
-                );
-                let _ = chrome_wv.evaluate_script(&engine_script);
+                if let Ok(ver_json) = serde_json::to_string(&self.runtime_version) {
+                    let version_script = format!(
+                        "if (window.__syncEngineInfo) {{ window.__syncEngineInfo({}); }}",
+                        ver_json
+                    );
+                    let _ = chrome_wv.evaluate_script(&version_script);
+                }
+                if let Ok(eng_json) = serde_json::to_string(&self.settings.search_engine) {
+                    let engine_script = format!(
+                        "if (window.__syncSearchEngine) {{ window.__syncSearchEngine({}); }}",
+                        eng_json
+                    );
+                    let _ = chrome_wv.evaluate_script(&engine_script);
+                }
                 win_ctx.chrome_webview = Some(chrome_wv);
             }
             Err(e) => eprintln!("Failed to create chrome webview: {:?}", e),
@@ -1945,12 +1971,15 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                     self.settings.search_engine = engine.clone();
                     let path = get_settings_path();
                     let _ = self.settings.save_to_path(&path);
-                    for win in self.windows.values() {
-                        if let Some(chrome) = &win.chrome_webview {
-                            let _ = chrome.evaluate_script(&format!(
-                                "if (window.__syncSearchEngine) {{ window.__syncSearchEngine('{}'); }}",
-                                engine
-                            ));
+                    if let Ok(eng_json) = serde_json::to_string(&engine) {
+                        let script = format!(
+                            "if (window.__syncSearchEngine) {{ window.__syncSearchEngine({}); }}",
+                            eng_json
+                        );
+                        for win in self.windows.values() {
+                            if let Some(chrome) = &win.chrome_webview {
+                                let _ = chrome.evaluate_script(&script);
+                            }
                         }
                     }
                 }
@@ -2053,11 +2082,12 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 UiToHostMessage::TriggerLinkPreview { url, .. } => {
                     if let Some(win) = self.windows.get(&win_id) {
                         if let Some(chrome) = &win.chrome_webview {
-                            let escaped = url.replace('\\', "\\\\").replace('\'', "\\'");
-                            let _ = chrome.evaluate_script(&format!(
-                                "if (window.__showStatusPreview) {{ window.__showStatusPreview('{}'); }}",
-                                escaped
-                            ));
+                            if let Ok(url_json) = serde_json::to_string(&url) {
+                                let _ = chrome.evaluate_script(&format!(
+                                    "if (window.__showStatusPreview) {{ window.__showStatusPreview({}); }}",
+                                    url_json
+                                ));
+                            }
                         }
                     }
                 }
@@ -2066,12 +2096,15 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                         self.settings.update_from_json(&val);
                         let path = get_settings_path();
                         let _ = self.settings.save_to_path(&path);
-                        for win in self.windows.values() {
-                            if let Some(chrome) = &win.chrome_webview {
-                                let _ = chrome.evaluate_script(&format!(
-                                    "if (window.__syncSearchEngine) {{ window.__syncSearchEngine('{}'); }}",
-                                    self.settings.search_engine
-                                ));
+                        if let Ok(eng_json) = serde_json::to_string(&self.settings.search_engine) {
+                            let script = format!(
+                                "if (window.__syncSearchEngine) {{ window.__syncSearchEngine({}); }}",
+                                eng_json
+                            );
+                            for win in self.windows.values() {
+                                if let Some(chrome) = &win.chrome_webview {
+                                    let _ = chrome.evaluate_script(&script);
+                                }
                             }
                         }
                     }
@@ -2364,18 +2397,32 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 error_status,
             } => {
                 let host = extract_host(&request_uri).unwrap_or_else(|| request_uri.clone());
+                let host_html = escape_html(&host);
+                let uri_html = escape_html(&request_uri);
+                let bypass_ipc_json = serde_json::to_string(&serde_json::json!({
+                    "action": "BypassCertificateError",
+                    "payload": {
+                        "tab_id": tab_id.0,
+                        "host": host,
+                        "url": request_uri,
+                    }
+                }))
+                .unwrap_or_default()
+                .replace("</", "<\\/");
                 eprintln!(
                     "[STRICT TLS] Certificate error {} for {} on Tab {:?}",
                     error_status, request_uri, tab_id
                 );
                 if let Some(win) = self.windows.get(&window_id) {
                     if let Some(wv) = win.tabs.get(&tab_id) {
-                        let warning_html = format!(
-                            r#"data:text/html,<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Security Warning: Untrusted Certificate</title><style>:root{{color-scheme:dark;--bg-gradient:radial-gradient(circle at 50% 25%,%23101014 0%,%23070709 100%);--surface-card:rgba(255,255,255,0.025);--border-subtle:rgba(255,255,255,0.075);--text-main:%23f4f4f5;--text-muted:%2384848e;--accent:%23a3e635;--accent-hover:%23bef264;--danger:%23ef4444;--font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;}}*{{box-sizing:border-box;margin:0;padding:0;}}body{{background:var(--bg-gradient);color:var(--text-main);font-family:var(--font-family);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 24px;user-select:none;}}.card{{background:var(--surface-card);backdrop-filter:blur(16px);border:1px solid var(--border-subtle);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,0.55);padding:40px 36px;max-width:540px;width:100%;text-align:center;}}.icon-badge{{width:64px;height:64px;margin:0 auto 20px;border-radius:50%;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);display:flex;align-items:center;justify-content:center;}}.icon-badge svg{{width:32px;height:32px;stroke:var(--danger);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none;}}h1{{font-size:22px;font-weight:600;letter-spacing:-0.3px;margin-bottom:12px;color:var(--text-main);}}p.desc{{font-size:13px;color:var(--text-muted);line-height:1.6;margin-bottom:20px;}}p.desc strong{{color:var(--text-main);word-break:break-all;}}.uri-container{{margin-bottom:24px;padding:10px 14px;background:rgba(0,0,0,0.3);border:1px solid var(--border-subtle);border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;font-family:monospace;}}.uri-text{{color:%23e4e4e7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;text-align:left;}}.error-code{{color:%23f87171;background:rgba(239,68,68,0.15);padding:2px 8px;border-radius:4px;font-size:11px;flex-shrink:0;}}.button-group{{display:flex;align-items:center;justify-content:center;gap:12px;}}button{{border:none;border-radius:8px;padding:10px 22px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s ease;}}.btn-safety{{background:var(--accent);color:%230b0b0d;font-weight:600;box-shadow:0 4px 14px rgba(163,230,53,0.22);}}.btn-safety:hover{{background:var(--accent-hover);}}.btn-advanced{{background:rgba(255,255,255,0.06);color:var(--text-muted);border:1px solid var(--border-subtle);}}.btn-advanced:hover{{background:rgba(255,255,255,0.1);color:var(--text-main);}}.advanced-drawer{{display:none;margin-top:24px;padding:18px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.06);border-radius:10px;text-align:left;}}.advanced-drawer p{{font-size:12px;color:var(--text-muted);line-height:1.6;margin-bottom:14px;}}.btn-proceed{{background:transparent;color:%23f87171;padding:6px 12px;border:1px solid rgba(239,68,68,0.3);border-radius:6px;font-size:12px;display:inline-block;}}.btn-proceed:hover{{background:rgba(239,68,68,0.12);color:%23fca5a5;}}</style></head><body><div class="card"><div class="icon-badge"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div><h1>Your connection is not private</h1><p class="desc">Evergreen Neo prevented connection to <strong>{host}</strong> because its security certificate is untrusted, self-signed, or expired. Attackers might be trying to steal your information.</p><div class="uri-container"><span class="uri-text">{request_uri}</span><span class="error-code">NET::ERR_CERT_INVALID</span></div><div class="button-group"><button class="btn-safety" id="safetyBtn" onclick="goBack()">Go Back to Safety</button><button class="btn-advanced" id="advancedBtn" onclick="toggleAdvanced()">Advanced ▾</button></div><div class="advanced-drawer" id="advancedDrawer"><p>This server could not prove that it is <strong>{host}</strong>; its security certificate is not trusted by your computer's operating system. This may be caused by a misconfiguration or an attacker intercepting your connection.</p><button class="btn-proceed" id="proceedBtn" onclick="bypass()">Proceed to {host} (unsafe)</button></div></div><script>function goBack(){{if(window.history.length>1){{window.history.back();}}else{{location.href='evergreen://newtab';}}}}function toggleAdvanced(){{const d=document.getElementById('advancedDrawer');const b=document.getElementById('advancedBtn');const h=(d.style.display==='none'||!d.style.display);d.style.display=h?'block':'none';b.textContent=h?'Advanced ▴':'Advanced ▾';}}function bypass(){{if(window.ipc){{window.ipc.postMessage(JSON.stringify({{action:'BypassCertificateError',payload:{{tab_id:{tab_id},host:'{host}',url:'{request_uri}'}}}}));}}else{{location.reload();}}}}</script></body></html>"#,
-                            host = host,
-                            request_uri = request_uri,
-                            tab_id = tab_id.0
+                        let raw_html = format!(
+                            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Security Warning: Untrusted Certificate</title><style>:root{{color-scheme:dark;--bg-gradient:radial-gradient(circle at 50% 25%,#101014 0%,#070709 100%);--surface-card:rgba(255,255,255,0.025);--border-subtle:rgba(255,255,255,0.075);--text-main:#f4f4f5;--text-muted:#84848e;--accent:#a3e635;--accent-hover:#bef264;--danger:#ef4444;--font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;}}*{{box-sizing:border-box;margin:0;padding:0;}}body{{background:var(--bg-gradient);color:var(--text-main);font-family:var(--font-family);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 24px;user-select:none;}}.card{{background:var(--surface-card);backdrop-filter:blur(16px);border:1px solid var(--border-subtle);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,0.55);padding:40px 36px;max-width:540px;width:100%;text-align:center;}}.icon-badge{{width:64px;height:64px;margin:0 auto 20px;border-radius:50%;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);display:flex;align-items:center;justify-content:center;}}.icon-badge svg{{width:32px;height:32px;stroke:var(--danger);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none;}}h1{{font-size:22px;font-weight:600;letter-spacing:-0.3px;margin-bottom:12px;color:var(--text-main);}}p.desc{{font-size:13px;color:var(--text-muted);line-height:1.6;margin-bottom:20px;}}p.desc strong{{color:var(--text-main);word-break:break-all;}}.uri-container{{margin-bottom:24px;padding:10px 14px;background:rgba(0,0,0,0.3);border:1px solid var(--border-subtle);border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;font-family:monospace;}}.uri-text{{color:#e4e4e7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;text-align:left;}}.error-code{{color:#f87171;background:rgba(239,68,68,0.15);padding:2px 8px;border-radius:4px;font-size:11px;flex-shrink:0;}}.button-group{{display:flex;align-items:center;justify-content:center;gap:12px;}}button{{border:none;border-radius:8px;padding:10px 22px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background 0.12s ease;}}.btn-safety{{background:var(--accent);color:#0b0b0d;font-weight:600;box-shadow:0 4px 14px rgba(163,230,53,0.22);}}.btn-safety:hover{{background:var(--accent-hover);}}.btn-advanced{{background:rgba(255,255,255,0.06);color:var(--text-muted);border:1px solid var(--border-subtle);}}.btn-advanced:hover{{background:rgba(255,255,255,0.1);color:var(--text-main);}}.advanced-drawer{{display:none;margin-top:24px;padding:18px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.06);border-radius:10px;text-align:left;}}.advanced-drawer p{{font-size:12px;color:var(--text-muted);line-height:1.6;margin-bottom:14px;}}.btn-proceed{{background:transparent;color:#f87171;padding:6px 12px;border:1px solid rgba(239,68,68,0.3);border-radius:6px;font-size:12px;display:inline-block;}}.btn-proceed:hover{{background:rgba(239,68,68,0.12);color:#fca5a5;}}</style></head><body><div class="card"><div class="icon-badge"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div><h1>Your connection is not private</h1><p class="desc">Evergreen Neo prevented connection to <strong>{host_html}</strong> because its security certificate is untrusted, self-signed, or expired. Attackers might be trying to steal your information.</p><div class="uri-container"><span class="uri-text">{uri_html}</span><span class="error-code">NET::ERR_CERT_INVALID</span></div><div class="button-group"><button class="btn-safety" id="safetyBtn" onclick="goBack()">Go Back to Safety</button><button class="btn-advanced" id="advancedBtn" onclick="toggleAdvanced()">Advanced ▾</button></div><div class="advanced-drawer" id="advancedDrawer"><p>This server could not prove that it is <strong>{host_html}</strong>; its security certificate is not trusted by your computer's operating system. This may be caused by a misconfiguration or an attacker intercepting your connection.</p><button class="btn-proceed" id="proceedBtn" onclick="bypass()">Proceed to {host_html} (unsafe)</button></div></div><script>const BYPASS_MSG={bypass_ipc_json};function goBack(){{if(window.history.length>1){{window.history.back();}}else{{location.href='evergreen://newtab';}}}}function toggleAdvanced(){{const d=document.getElementById('advancedDrawer');const b=document.getElementById('advancedBtn');const h=(d.style.display==='none'||!d.style.display);d.style.display=h?'block':'none';b.textContent=h?'Advanced ▴':'Advanced ▾';}}function bypass(){{if(window.ipc){{window.ipc.postMessage(JSON.stringify(BYPASS_MSG));}}else{{location.reload();}}}}</script></body></html>"#,
+                            host_html = host_html,
+                            uri_html = uri_html,
+                            bypass_ipc_json = bypass_ipc_json
                         );
+                        let warning_html =
+                            format!("data:text/html,{}", sanitize_data_uri_fragment(&raw_html));
                         let _ = wv.load_url(&warning_html);
                     }
                 }
@@ -2548,9 +2595,7 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                 }
                 "Ctrl+9" => {
                     if let Some(win) = self.windows.get_mut(&win_id) {
-                        let tabs = win.tab_manager.tabs();
-                        if !tabs.is_empty() {
-                            let last_id = tabs.last().unwrap().id;
+                        if let Some(last_id) = win.tab_manager.tabs().last().map(|t| t.id) {
                             win.handle_switch_tab(last_id, &self.cert_cache);
                         }
                     }
@@ -2835,15 +2880,16 @@ impl ApplicationHandler<BrowserEvent> for BrowserApp {
                             && s.len() == 1
                             && s.chars().next().is_some_and(|c| c.is_ascii_digit()) =>
                     {
-                        let digit = s.chars().next().unwrap().to_digit(10).unwrap();
-                        if let Some(win) = self.windows.get_mut(&window_id) {
-                            if (1..=8).contains(&digit) {
-                                win.switch_to_tab_index((digit - 1) as usize, &self.cert_cache);
-                            } else if digit == 9 {
-                                let tabs = win.tab_manager.tabs();
-                                if !tabs.is_empty() {
-                                    let last_id = tabs.last().unwrap().id;
-                                    win.handle_switch_tab(last_id, &self.cert_cache);
+                        if let Some(digit) = s.chars().next().and_then(|c| c.to_digit(10)) {
+                            if let Some(win) = self.windows.get_mut(&window_id) {
+                                if (1..=8).contains(&digit) {
+                                    win.switch_to_tab_index((digit - 1) as usize, &self.cert_cache);
+                                } else if digit == 9 {
+                                    if let Some(last_id) =
+                                        win.tab_manager.tabs().last().map(|t| t.id)
+                                    {
+                                        win.handle_switch_tab(last_id, &self.cert_cache);
+                                    }
                                 }
                             }
                         }

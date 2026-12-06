@@ -50,4 +50,32 @@ fn main() {
     if !payload_path.exists() {
         let _ = std::fs::write(&payload_path, b"");
     }
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let ico_path = std::path::Path::new(&manifest_dir).join("../app/ui/icon.ico");
+    println!("cargo:rerun-if-changed={}", ico_path.display());
+
+    let out_dir = std::env::var("OUT_DIR").unwrap_or_else(|_| "/tmp".to_string());
+    let rc_path = std::path::Path::new(&out_dir).join("installer_icon.rc");
+    let res_path = std::path::Path::new(&out_dir).join("installer_icon.res");
+
+    let ico_fwd = ico_path.to_string_lossy().replace('\\', "/");
+    let rc_content = format!("1 ICON \"{}\"\n", ico_fwd);
+    if std::fs::write(&rc_path, rc_content).is_ok() {
+        let status = std::process::Command::new("llvm-rc")
+            .arg("/FO")
+            .arg(&res_path)
+            .arg(&rc_path)
+            .status();
+        match status {
+            Ok(s) if s.success() && res_path.exists() => {
+                println!("cargo:rustc-link-arg-bins={}", res_path.display());
+            }
+            Ok(s) => eprintln!("cargo:warning=llvm-rc exited with status {}", s),
+            Err(e) => eprintln!("cargo:warning=Failed to run llvm-rc: {}", e),
+        }
+    }
 }

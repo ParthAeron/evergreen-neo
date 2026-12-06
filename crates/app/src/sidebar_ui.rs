@@ -766,40 +766,79 @@ pub const SIDEBAR_TEMPLATE: &str = r#"<!DOCTYPE html>
     function renderSidebarDownloads() {
       const list = document.getElementById('sidebarDownloadsList');
       if (!list) return;
+      list.textContent = '';
       if (activeDownloads.size === 0) {
-        list.innerHTML = '<div id="emptyDownloadsNotice" style="color: var(--text-muted); font-size: 12px; text-align: center; padding: 30px 0;">No active downloads</div>';
+        const emptyNotice = document.createElement('div');
+        emptyNotice.id = 'emptyDownloadsNotice';
+        emptyNotice.style.cssText = 'color: var(--text-muted); font-size: 12px; text-align: center; padding: 30px 0;';
+        emptyNotice.textContent = 'No active downloads';
+        list.appendChild(emptyNotice);
         return;
       }
-      let html = '';
+
       for (const [id, item] of activeDownloads.entries()) {
         const isDone = item.state === 'Completed' || (item.total_bytes > 0 && item.received_bytes >= item.total_bytes);
         const pct = isDone ? 100 : (item.total_bytes > 0 ? Math.min(100, Math.round((item.received_bytes / item.total_bytes) * 100)) : 0);
         const mbReceived = (item.received_bytes / (1024 * 1024)).toFixed(1);
         const mbTotal = (item.total_bytes / (1024 * 1024)).toFixed(1);
         const barColor = 'var(--accent-green)';
-        const statusHtml = isDone
-          ? '<span style="color: var(--accent-green); font-weight: 500;">Done</span>'
-          : (item.state === 'Interrupted' ? '<span style="color: var(--danger-color);">Interrupted</span>' : `<span>${pct}% · Downloading</span>`);
-        const actionHtml = isDone
-          ? '<span style="color: var(--accent-green); font-weight: 500;">Finished</span>'
-          : `<button onclick="sendAction('CancelDownload', { download_id: ${id} })" style="background: transparent; border: none; color: var(--danger-color); cursor: pointer; font-size: 11px;">Cancel</button>`;
-        html += `
-          <div class="download-card" id="sidebar-dl-${id}" style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;">
-            <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 500;">
-              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;" title="${item.filename}">${item.filename}</span>
-              <span style="color: var(--text-muted); font-size: 11px;">${mbReceived} / ${mbTotal} MB</span>
-            </div>
-            <div style="height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden;">
-              <div style="height: 100%; width: ${pct}%; background: ${barColor}; transition: width 0.2s linear;"></div>
-            </div>
-            <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted);">
-              ${statusHtml}
-              ${actionHtml}
-            </div>
-          </div>
-        `;
+
+        const card = document.createElement('div');
+        card.className = 'download-card';
+        card.id = `sidebar-dl-${id}`;
+        card.style.cssText = 'background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;';
+
+        const topRow = document.createElement('div');
+        topRow.style.cssText = 'display: flex; justify-content: space-between; font-size: 12px; font-weight: 500;';
+        const nameSpan = document.createElement('span');
+        nameSpan.style.cssText = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;';
+        nameSpan.title = String(item.filename || '');
+        nameSpan.textContent = String(item.filename || '');
+        const sizeSpan = document.createElement('span');
+        sizeSpan.style.cssText = 'color: var(--text-muted); font-size: 11px;';
+        sizeSpan.textContent = `${mbReceived} / ${mbTotal} MB`;
+        topRow.appendChild(nameSpan);
+        topRow.appendChild(sizeSpan);
+        card.appendChild(topRow);
+
+        const track = document.createElement('div');
+        track.style.cssText = 'height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden;';
+        const fill = document.createElement('div');
+        fill.style.cssText = `height: 100%; width: ${pct}%; background: ${barColor}; transition: width 0.2s linear;`;
+        track.appendChild(fill);
+        card.appendChild(track);
+
+        const bottomRow = document.createElement('div');
+        bottomRow.style.cssText = 'display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted);';
+        const statusSpan = document.createElement('span');
+        if (isDone) {
+          statusSpan.style.cssText = 'color: var(--accent-green); font-weight: 500;';
+          statusSpan.textContent = 'Done';
+        } else if (item.state === 'Interrupted') {
+          statusSpan.style.cssText = 'color: var(--danger-color);';
+          statusSpan.textContent = 'Interrupted';
+        } else {
+          statusSpan.textContent = `${pct}% · Downloading`;
+        }
+        bottomRow.appendChild(statusSpan);
+
+        if (isDone) {
+          const finSpan = document.createElement('span');
+          finSpan.style.cssText = 'color: var(--accent-green); font-weight: 500;';
+          finSpan.textContent = 'Finished';
+          bottomRow.appendChild(finSpan);
+        } else {
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.style.cssText = 'background: transparent; border: none; color: var(--danger-color); cursor: pointer; font-size: 11px;';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.addEventListener('click', () => sendAction('CancelDownload', { download_id: id }));
+          bottomRow.appendChild(cancelBtn);
+        }
+
+        card.appendChild(bottomRow);
+        list.appendChild(card);
       }
-      list.innerHTML = html;
     }
 
     function clearDownloads() {
